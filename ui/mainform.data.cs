@@ -1,0 +1,1867 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using NiceSlop.Core;
+using CoreLib = NiceSlop.Core.Core;
+
+namespace NiceSlop.UI;
+
+/// <summary>
+/// Часть главного окна, отвечающая за данные списка: строки, счётчики,
+/// группы, избранное, выбранные имена карт и правую панель выбранной карты.
+/// </summary>
+public sealed partial class MainForm
+{
+    // ------------------------------- кэш левой панели -------------------------
+    // Ссылки на элементы групп и источников позволяют обновлять подписи и
+    // подсветку на месте, не пересоздавая список при каждом изменении.
+    private Label? _groupsTitleLabel;
+    private FlatButton? _groupAllButton;
+    private FlatButton? _groupFavButton;
+    private FlatButton? _groupNewButton;
+    private Panel? _groupManagePanel;
+    private FlatButton? _groupRenameButton;
+    private FlatButton? _groupDeleteButton;
+    private Label? _groupLimitNote;
+    private readonly Dictionary<string, FlatButton> _groupCustomButtons = new(StringComparer.Ordinal);
+    private Panel? _sourcesSeparator;
+    private Label? _sourcesTitleLabel;
+    private Label? _sourcesEmptyLabel;
+    private readonly Dictionary<string, FlatButton> _sourceButtons = new(StringComparer.Ordinal);
+    private string _groupsStructSig = "";
+
+    // Ссылки на элементы правой панели выбранной карты: панель строится один
+    // раз и дальше только обновляет тексты, доступность кнопок и обложку.
+    private DetailView? _detailView;
+
+    /// <summary>Ссылки на все элементы правой панели для точечного обновления.</summary>
+    private sealed class DetailView
+    {
+        public string Pid = "";
+        public Label Title = null!;
+        public PictureBox Cover = null!;
+        public Panel Chips = null!;
+        public Label ModeBadge = null!;
+        public Label StatusBadge = null!;
+        public Label IdLabel = null!;
+        public Label Busy = null!;
+        public Label Author = null!;
+        public Label SelectedName = null!;
+        public Label LaunchReason = null!;
+        public FlatButton Launch = null!;
+        public TableLayoutPanel Actions = null!;
+        public FlatButton Download = null!;
+        public FlatButton Refresh = null!;
+        public FlatButton Favorite = null!;
+        public FlatButton Groups = null!;
+        public FlatButton OpenFolder = null!;
+        public FlatButton Workshop = null!;
+        public FlatButton Details = null!;
+        public FlatButton Delete = null!;
+        public FlowLayoutPanel Names = null!;
+        public string NamesSig = "";
+        public Label[] DataLines = Array.Empty<Label>();
+        public Label Note = null!;
+        public Panel Spacer = null!;
+    }
+
+    /// <summary>Сбрасывает ссылки на элементы левой панели перед полной перестройкой окна.</summary>
+    private void ResetGroupPanelCache()
+    {
+        _groupsTitleLabel = null;
+        _groupAllButton = null;
+        _groupFavButton = null;
+        _groupNewButton = null;
+        _groupManagePanel = null;
+        _groupRenameButton = null;
+        _groupDeleteButton = null;
+        _groupLimitNote = null;
+        _groupCustomButtons.Clear();
+        _sourcesSeparator = null;
+        _sourcesTitleLabel = null;
+        _sourcesEmptyLabel = null;
+        _sourceButtons.Clear();
+        _groupsStructSig = "";
+        _detailView = null;
+        _detailSig = "";
+        _detailPidShown = "";
+        _detailDirty = true;
+    }
+
+    // ============================== строки списка ============================
+
+    /// <summary>Собирает строки текущей страницы и передаёт их виртуальному списку.</summary>
+    private void RebuildRows(bool resetScroll)
+    {
+        IEnumerable<string>? onlyIds = null;
+        if (_customGroupId is not null)
+        {
+            onlyIds = Groups.GroupMapIds(CustomGroups, _customGroupId);
+        }
+        _filteredRows = CoreLib.FilterAndSort(_state.Maps, _modeFilter, _searchQuery, _favoriteOnly, onlyIds);
+        // Выбранный источник показывает все карты этого источника независимо
+        // от пользовательских групп и избранного.
+        if (_sourceFilter is not null)
+        {
+            _filteredRows = _filteredRows.Where(map => MapSourceOf(map) == _sourceFilter).ToList();
+        }
+        int total = _filteredRows.Count;
+        var visible = _filteredRows.Select(map => map.Id).ToHashSet(StringComparer.Ordinal);
+        if (!visible.Contains(_selectedPid))
+        {
+            _selectedPid = _filteredRows.Count > 0 ? _filteredRows[0].Id : "";
+            _detailDirty = true;
+            _detailPidShown = "";
+        }
+        _pageCount = Math.Max(1, (total + 49) / 50);
+        bool pageChanged = false;
+        if (_page > _pageCount)
+        {
+            _page = _pageCount;
+            pageChanged = true;
+        }
+        else if (_page < 1)
+        {
+            _page = 1;
+            pageChanged = true;
+        }
+        int start = (_page - 1) * 50;
+        var pageMaps = _filteredRows.Skip(start).Take(50).ToList();
+        _currentRows = pageMaps.Select(BuildRow).ToList();
+        _mapView.EmptyTitle = EmptyTitle();
+        _mapView.EmptySubtitle = EmptySubtitle();
+        _mapView.SetRows(_currentRows, _selectedPid, resetScroll || pageChanged);
+        UpdatePagination();
+    }
+
+    /// <summary>Формирует данные одной строки для списка или плитки.</summary>
+    private MapRow BuildRow(MapInfo map)
+    {
+        string state = CoreLib.StatusOf(map, _state.Config.SizeMatchPercent, _state.Config.SizeMatchMinBytes);
+        string modeKey = map.Mode is "ZE" or "ZM" or "MG" ? map.Mode : "OTHER";
+        string modeText = modeKey == "OTHER" ? ModeText("OTHER") : modeKey;
+        var names = AllMapNames(map);
+        string mapText = !string.IsNullOrEmpty(map.MapName)
+            ? map.MapName
+            : (map.Installed ? Tr("map_name_unknown") : $"ID {map.Id}");
+        int other = names.Count - 1;
+        if (other > 0)
+        {
+            mapText += "  " + Tr("bsp_more", ("n", other));
+        }
+        long size = map.Installed
+            ? map.LocalSize
+            : (map.WsSize > 0 ? map.WsSize : (map.Cloud?.Size ?? 0));
+        bool busy = _pending.Contains(map.Id) || _activePid == map.Id;
+        // В режиме источника статус показываем в понятном виде: скачана карта
+        // или нет (цвет метки при этом остаётся цветом фактического состояния).
+        string statusText = _sourceFilter is not null
+            ? Tr(map.Installed ? "st_downloaded" : "st_not_downloaded")
+            : StatusText(state);
+        return new MapRow
+        {
+            Id = map.Id,
+            Title = string.IsNullOrEmpty(map.Title) ? $"ID {map.Id}" : map.Title,
+            ModeKey = modeKey,
+            ModeText = modeText,
+            StatusKey = state,
+            StatusText = statusText,
+            MapNameText = mapText,
+            SizeText = size > 0 ? CoreLib.Human(size) : "",
+            Favorite = map.Favorite,
+            HasMapName = !string.IsNullOrEmpty(map.MapName),
+            Installed = map.Installed,
+            Downloading = busy,
+        };
+    }
+
+    private string EmptyTitle()
+    {
+        if (_favoriteOnly)
+        {
+            return Tr("favorites_empty");
+        }
+        if (_customGroupId is not null)
+        {
+            return Tr("group_empty");
+        }
+        if (_sourceFilter is not null)
+        {
+            bool sourceHasMaps = _state.Maps.Values.Any(map => MapSourceOf(map) == _sourceFilter);
+            if (sourceHasMaps && (_searchQuery.Length > 0 || _modeFilter != "ALL"))
+            {
+                return Tr("no_results");
+            }
+            return Tr("source_empty");
+        }
+        if (_state.Maps.Count > 0 && _searchQuery.Length > 0)
+        {
+            return Tr("no_results");
+        }
+        if (_state.Maps.Count > 0 && _modeFilter != "ALL")
+        {
+            return Tr("no_results");
+        }
+        if (_state.Maps.Count == 0 && string.IsNullOrWhiteSpace(_state.Config.WorkshopPath) &&
+            string.IsNullOrWhiteSpace(_state.Config.YandexUrl) &&
+            string.IsNullOrWhiteSpace(_state.Config.WebCatalogUrl))
+        {
+            return Tr("no_path");
+        }
+        return Tr("empty_title");
+    }
+
+    private string EmptySubtitle()
+    {
+        if (_favoriteOnly || _customGroupId is not null || _sourceFilter is not null)
+        {
+            return "";
+        }
+        if (_state.Maps.Count > 0 && (_searchQuery.Length > 0 || _modeFilter != "ALL"))
+        {
+            return "";
+        }
+        return Tr("empty");
+    }
+
+    /// <summary>Пересчитывает сводные счётчики и обновляет подписи групп и страницы.</summary>
+    private void UpdateCounts()
+    {
+        int total = _state.Maps.Count;
+        int installed = _state.Maps.Values.Count(map => map.Installed);
+        int updates = _state.Maps.Values.Count(map =>
+            CoreLib.StatusOf(map, _state.Config.SizeMatchPercent, _state.Config.SizeMatchMinBytes) == "update");
+        long disk = _state.Maps.Values.Where(map => map.Installed).Sum(map => map.LocalSize);
+        _countsText = Tr("counts",
+            ("n", total), ("i", installed), ("u", updates), ("size", CoreLib.Human(disk)));
+        ComposeCountsLabel();
+        RefreshGroupsPanel();
+    }
+
+    /// <summary>Строка состояния карты для метки в списке и панели.</summary>
+    internal string StatusText(string state)
+    {
+        return state switch
+        {
+            "ok" => Tr("st_ok"),
+            "update" => Tr("st_update"),
+            "unverified" => Tr("st_unverified"),
+            _ => Tr("st_missing"),
+        };
+    }
+
+    /// <summary>Возвращает локализованное название способа скачивания.</summary>
+    internal string SourceLabel(string source)
+    {
+        if (source is "collection" or "steam")
+        {
+            return Tr("source_collection");
+        }
+        return Tr(source == "yandex" ? "source_yandex" : "source_web");
+    }
+
+    /// <summary>Короткое название источника для левой панели и карточек очереди.</summary>
+    internal string SourceShortLabel(string source)
+    {
+        return NormalizeSource(source) switch
+        {
+            "steam" => Tr("source_short_steam"),
+            "web" => Tr("source_short_web"),
+            "yandex" => Tr("source_short_yandex"),
+            _ => source,
+        };
+    }
+
+    /// <summary>Приводит имя источника к одному из кодов yandex / web / steam.</summary>
+    private static string NormalizeSource(string? source)
+    {
+        return (source ?? "").Trim().ToLowerInvariant() switch
+        {
+            "yandex" => "yandex",
+            "web" => "web",
+            "steam" or "collection" => "steam",
+            _ => "",
+        };
+    }
+
+    /// <summary>
+    /// Источник карты: запись текущего каталога, а для установленных карт вне
+    /// каталога — отметка источника скачивания из маркера niceslop_info.json.
+    /// </summary>
+    internal string MapSourceOf(MapInfo map)
+    {
+        string cloud = NormalizeSource(map.Cloud?.Source);
+        if (cloud.Length > 0)
+        {
+            return cloud;
+        }
+        return NormalizeSource(map.DownloadSource);
+    }
+
+    /// <summary>Число карт библиотеки, относящихся к указанному источнику.</summary>
+    internal int CountMapsOfSource(string source)
+    {
+        string code = NormalizeSource(source);
+        return code.Length == 0 ? 0 : _state.Maps.Values.Count(map => MapSourceOf(map) == code);
+    }
+
+    /// <summary>
+    /// Все подключённые источники: заполненные ссылки в настройках или карты,
+    /// уже полученные/установленные из этого источника. Порядок постоянный.
+    /// </summary>
+    internal List<string> ConnectedSources()
+    {
+        var result = new List<string>();
+        bool yandex = !string.IsNullOrWhiteSpace(_state.Config.YandexUrl);
+        bool web = !string.IsNullOrWhiteSpace(_state.Config.WebCatalogUrl);
+        bool steam = !string.IsNullOrWhiteSpace(_state.Config.CollectionUrl);
+        foreach (var map in _state.Maps.Values)
+        {
+            switch (MapSourceOf(map))
+            {
+                case "yandex": yandex = true; break;
+                case "web": web = true; break;
+                case "steam": steam = true; break;
+            }
+        }
+        if (yandex) result.Add("yandex");
+        if (web) result.Add("web");
+        if (steam) result.Add("steam");
+        return result;
+    }
+
+    /// <summary>Сообщает главному окну, что ссылки источников в настройках изменились.</summary>
+    internal void NotifySourcesChanged()
+    {
+        if (_closing || IsDisposed)
+        {
+            return;
+        }
+        if (_sourceFilter is not null && !ConnectedSources().Contains(_sourceFilter))
+        {
+            _sourceFilter = null;
+            RequestFrame();
+            return;
+        }
+        RefreshGroupsPanel();
+    }
+
+    /// <summary>Заголовок карты для диалогов и журнала.</summary>
+    internal string MapDisplayTitle(string pid)
+    {
+        if (_state.Maps.TryGetValue(pid, out var map) && !string.IsNullOrEmpty(map.Title))
+        {
+            return map.Title;
+        }
+        return $"ID {pid}";
+    }
+
+    // ============================== пагинация ================================
+
+    /// <summary>Строит кнопки страниц и подпись «Страница X из Y».</summary>
+    private void UpdatePagination()
+    {
+        if (_pageControls is null || _pageControls.IsDisposed)
+        {
+            return;
+        }
+        _refreshingPage = true;
+        _pageControls.SuspendLayout();
+        foreach (Control control in _pageControls.Controls.Cast<Control>().ToList())
+        {
+            _pageControls.Controls.Remove(control);
+            control.Dispose();
+        }
+        int total = _filteredRows.Count;
+        string info;
+        if (total > 0)
+        {
+            int first = (_page - 1) * 50 + 1;
+            int last = Math.Min(total, _page * 50);
+            info = Tr("page_info", ("page", _page), ("pages", _pageCount), ("start", first), ("end", last), ("total", total));
+        }
+        else
+        {
+            info = Tr("page_info_empty");
+        }
+
+        var prev = new FlatButton(Tr("page_prev"), FlatButtonKind.Page)
+        {
+            AutoSize = false,
+            Size = new Size(34, 26),
+            Font = Theme.Button,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Margin = new Padding(2, 2, 2, 0),
+            Enabled = _page > 1,
+        };
+        int previousPage = _page - 1;
+        prev.Click += (_, _) => GoToPage(previousPage);
+        _pageControls.Controls.Add(prev);
+        // Показываем до семи страниц без пропусков, а при большем числе —
+        // окно из пяти соседних номеров. Пропусков и многоточий нет: номер
+        // всегда читается как обычная кнопка, а к краям ведут стрелки.
+        int firstShown;
+        int lastShown;
+        if (_pageCount <= 7)
+        {
+            firstShown = 1;
+            lastShown = _pageCount;
+        }
+        else
+        {
+            firstShown = Math.Clamp(_page - 2, 1, _pageCount - 4);
+            lastShown = firstShown + 4;
+        }
+        for (int pageNumber = firstShown; pageNumber <= lastShown; pageNumber++)
+        {
+            // Все кнопки страниц одного вида Page: активная отличается цветом
+            // через SetActive, а не «акцентным» типом кнопки, из-за которого
+            // номер рисовался с многоточием («1...»).
+            var button = new FlatButton(pageNumber.ToString(), FlatButtonKind.Page)
+            {
+                AutoSize = false,
+                Size = new Size(34, 26),
+                Font = Theme.Button,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Margin = new Padding(2, 2, 2, 0),
+            };
+            button.SetActive(pageNumber == _page);
+            // Захватываем отдельную копию номера: в цикле for переменная одна
+            // на все итерации, и раньше все кнопки вели на последнюю страницу.
+            int target = pageNumber;
+            button.Click += (_, _) => GoToPage(target);
+            _pageControls.Controls.Add(button);
+        }
+        var next = new FlatButton(Tr("page_next"), FlatButtonKind.Page)
+        {
+            AutoSize = false,
+            Size = new Size(34, 26),
+            Font = Theme.Button,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Margin = new Padding(2, 2, 2, 0),
+            Enabled = _page < _pageCount,
+        };
+        int nextPage = _page + 1;
+        next.Click += (_, _) => GoToPage(nextPage);
+        _pageControls.Controls.Add(next);
+        var infoLabel = new Label
+        {
+            Text = info,
+            AutoSize = true,
+            ForeColor = Theme.Sub,
+            BackColor = Theme.Bg,
+            Font = Theme.Small,
+            Margin = new Padding(8, 6, 6, 0),
+        };
+        _pageControls.Controls.Add(infoLabel);
+        _pageControls.ResumeLayout();
+        _refreshingPage = false;
+        PositionPageControls();
+    }
+
+    private void PositionPageControls()
+    {
+        if (_pageControls is null || _pageBar is null || _refreshingPage)
+        {
+            return;
+        }
+        _pageControls.PerformLayout();
+        _pageControls.Left = Math.Max(0, _pageBar.ClientSize.Width - _pageControls.Width - 2);
+        _pageControls.Top = 4;
+        // Строка счётчиков не должна заходить на кнопки страниц: раньше при
+        // длинном тексте она перекрывала левую часть пагинации и перехватывала
+        // клики по стрелке «назад» и предыдущим номерам.
+        if (_countLabel is not null && !_countLabel.IsDisposed)
+        {
+            int available = _pageControls.Left - _countLabel.Left - 12;
+            _countLabel.Width = Math.Max(80, available);
+        }
+        _pageControls.BringToFront();
+    }
+
+    /// <summary>Переходит на указанную страницу и прокручивает список в начало.</summary>
+    private void GoToPage(int page)
+    {
+        page = Math.Clamp(page, 1, _pageCount);
+        if (page == _page)
+        {
+            return;
+        }
+        _page = page;
+        Log(Tr("log_page", ("page", _page), ("pages", _pageCount)));
+        RequestFrame(true);
+    }
+
+    // ============================== группы слева =============================
+
+    /// <summary>
+    /// Точечно обновляет левую панель. Элементы пересоздаются только при
+    /// изменении состава групп/источников; счётчики и активная подсветка
+    /// обновляются на месте, поэтому переключение группы и избранного не мигает.
+    /// </summary>
+    private void RefreshGroupsPanel()
+    {
+        if (_groupsFlow is null || _groupsFlow.IsDisposed || _refreshingGroups)
+        {
+            return;
+        }
+        _refreshingGroups = true;
+        var sources = ConnectedSources();
+        string structure = $"{_lang}|{CustomGroups.Count}|" +
+                           string.Join(";", CustomGroups.Select(group => group.Id + ":" + group.Name)) + "|" +
+                           (CustomGroups.Count >= Groups.MaxGroups ? "1" : "0") + "|" + string.Join(",", sources);
+        int scroll = _groupsHost is not null && !_groupsHost.IsDisposed ? _groupsHost.ScrollPosition : 0;
+        bool rebuilt = false;
+        bool layoutChanged;
+        try
+        {
+            _groupsFlow.SuspendLayout();
+            if (structure != _groupsStructSig || _groupAllButton is null || _groupAllButton.IsDisposed)
+            {
+                RebuildGroupControls(sources, structure);
+                rebuilt = true;
+            }
+            layoutChanged = UpdateGroupControlsState(sources);
+            _groupsFlow.ResumeLayout(true);
+        }
+        finally
+        {
+            _refreshingGroups = false;
+        }
+        // Пересчёт высоты и прокрутки нужен только при пересборке или
+        // появлении/скрытии кнопок управления группой. Обычное обновление
+        // счётчиков (избранное, удаление карты) не трогает раскладку панели.
+        if (rebuilt || layoutChanged)
+        {
+            if (_groupsHost is not null && !_groupsHost.IsDisposed)
+            {
+                _groupsHost.RefreshLayout();
+                if (scroll > 0)
+                {
+                    _groupsHost.ScrollPosition = scroll;
+                }
+            }
+        }
+    }
+
+    /// <summary>Создаёт элементы групп и секции «Источники» заново (только при смене состава).</summary>
+    private void RebuildGroupControls(List<string> sources, string structure)
+    {
+        foreach (Control control in _groupsFlow.Controls.Cast<Control>().ToList())
+        {
+            _groupsFlow.Controls.Remove(control);
+            control.Dispose();
+        }
+        _groupCustomButtons.Clear();
+        _sourceButtons.Clear();
+        int width = GroupButtonWidth();
+
+        _groupsTitleLabel = new Label
+        {
+            Text = Tr("groups_title"),
+            AutoSize = true,
+            ForeColor = Theme.Accent,
+            BackColor = Theme.Head,
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold, GraphicsUnit.Point),
+            Margin = new Padding(0, 0, 0, 6),
+            UseMnemonic = false,
+        };
+        _groupsFlow.Controls.Add(_groupsTitleLabel);
+
+        _groupAllButton = Theme.GroupButton("", (_, _) => SetGroup("all"));
+        _groupAllButton.Width = width;
+        _groupAllButton.Margin = new Padding(0, 0, 0, 3);
+        _groupsFlow.Controls.Add(_groupAllButton);
+
+        _groupFavButton = Theme.GroupButton("", (_, _) => SetGroup("favorites"));
+        _groupFavButton.Width = width;
+        _groupFavButton.Margin = new Padding(0, 0, 0, 6);
+        _groupsFlow.Controls.Add(_groupFavButton);
+
+        foreach (var group in CustomGroups)
+        {
+            string gid = group.Id;
+            var button = Theme.GroupButton("", (_, _) => SetGroup(gid));
+            button.Width = width;
+            button.Margin = new Padding(0, 0, 0, 3);
+            _groupsFlow.Controls.Add(button);
+            _groupCustomButtons[gid] = button;
+        }
+
+        // Кнопки переименования и удаления создаются один раз и только
+        // показываются у выбранной пользовательской группы.
+        _groupManagePanel = new Panel
+        {
+            Width = width,
+            Height = 28,
+            BackColor = Theme.Head,
+            Margin = new Padding(0, 1, 0, 3),
+            Visible = false,
+        };
+        int half = Math.Max(40, (width - 4) / 2);
+        _groupRenameButton = new FlatButton(Tr("group_rename_btn"), FlatButtonKind.Small)
+        {
+            Location = new Point(0, 0),
+            Size = new Size(half, 26),
+            AutoSize = false,
+            TextAlign = ContentAlignment.MiddleCenter,
+        };
+        _groupRenameButton.Click += (_, _) => RenameCustomGroup();
+        _groupDeleteButton = new FlatButton(Tr("group_delete_btn"), FlatButtonKind.Small)
+        {
+            Location = new Point(half + 4, 0),
+            Size = new Size(Math.Max(40, width - half - 4), 26),
+            AutoSize = false,
+            TextAlign = ContentAlignment.MiddleCenter,
+        };
+        _groupDeleteButton.Click += (_, _) => DeleteCustomGroup();
+        _groupManagePanel.Controls.AddRange(new Control[] { _groupRenameButton, _groupDeleteButton });
+        _groupsFlow.Controls.Add(_groupManagePanel);
+
+        _groupNewButton = Theme.GroupButton(Tr("group_new_btn"), (_, _) => CreateCustomGroup(true));
+        _groupNewButton.Width = width;
+        _groupNewButton.Margin = new Padding(0, 5, 0, 0);
+        _groupsFlow.Controls.Add(_groupNewButton);
+        if (CustomGroups.Count >= Groups.MaxGroups)
+        {
+            _groupLimitNote = new Label
+            {
+                Text = Tr("group_limit_note", ("n", Groups.MaxGroups)),
+                AutoSize = true,
+                ForeColor = Theme.Sub,
+                BackColor = Theme.Head,
+                Font = new Font("Segoe UI", 8.25f, FontStyle.Regular, GraphicsUnit.Point),
+                Margin = new Padding(2, 2, 0, 0),
+                UseMnemonic = false,
+            };
+            _groupsFlow.Controls.Add(_groupLimitNote);
+        }
+        else
+        {
+            _groupLimitNote = null;
+        }
+
+        // Секция «Источники» в самом низу левой панели.
+        _sourcesSeparator = new Panel
+        {
+            Width = width,
+            Height = 1,
+            BackColor = Theme.Line,
+            Margin = new Padding(0, 16, 0, 8),
+        };
+        _groupsFlow.Controls.Add(_sourcesSeparator);
+        _sourcesTitleLabel = new Label
+        {
+            Text = Tr("sources_title"),
+            AutoSize = true,
+            ForeColor = Theme.Accent,
+            BackColor = Theme.Head,
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold, GraphicsUnit.Point),
+            Margin = new Padding(0, 0, 0, 6),
+            UseMnemonic = false,
+        };
+        _groupsFlow.Controls.Add(_sourcesTitleLabel);
+        if (sources.Count == 0)
+        {
+            _sourcesEmptyLabel = new Label
+            {
+                Text = Tr("sources_empty"),
+                AutoSize = true,
+                MaximumSize = new Size(width, 0),
+                ForeColor = Theme.Sub,
+                BackColor = Theme.Head,
+                Font = new Font("Segoe UI", 8.25f, FontStyle.Regular, GraphicsUnit.Point),
+                Margin = new Padding(0, 0, 0, 3),
+                UseMnemonic = false,
+            };
+            _groupsFlow.Controls.Add(_sourcesEmptyLabel);
+        }
+        else
+        {
+            _sourcesEmptyLabel = null;
+            foreach (var source in sources)
+            {
+                string code = source;
+                var button = Theme.GroupButton("", (_, _) => SelectSource(code));
+                button.Width = width;
+                button.Margin = new Padding(0, 0, 0, 3);
+                _groupsFlow.Controls.Add(button);
+                _sourceButtons[code] = button;
+            }
+        }
+        _groupsStructSig = structure;
+    }
+
+    /// <summary>Обновляет подписи со счётчиками и активную подсветку без пересоздания кнопок.</summary>
+    private bool UpdateGroupControlsState(List<string> sources)
+    {
+        bool layoutChanged = false;
+        int total = _state.Maps.Count;
+        int favorites = _state.Maps.Values.Count(map => map.Favorite);
+        bool sourceActive = _sourceFilter is not null;
+        if (_groupAllButton is not null)
+        {
+            _groupAllButton.SetText(Tr("group_all_count", ("n", total)));
+            _groupAllButton.SetGroupActive(!sourceActive && !_favoriteOnly && _customGroupId is null);
+        }
+        if (_groupFavButton is not null)
+        {
+            _groupFavButton.SetText(Tr("group_favorites_count", ("n", favorites)));
+            _groupFavButton.SetGroupActive(!sourceActive && _favoriteOnly);
+        }
+        foreach (var group in CustomGroups)
+        {
+            if (!_groupCustomButtons.TryGetValue(group.Id, out var button) || button.IsDisposed)
+            {
+                continue;
+            }
+            int count = group.Maps.Count(mapId => _state.Maps.ContainsKey(mapId));
+            button.SetText($"{group.Name} ({count})");
+            button.SetGroupActive(!sourceActive && group.Id == _customGroupId);
+        }
+        var current = !sourceActive && _customGroupId is not null ? Groups.Find(CustomGroups, _customGroupId) : null;
+        if (_groupManagePanel is not null)
+        {
+            bool visible = current is not null;
+            if (_groupManagePanel.Visible != visible)
+            {
+                _groupManagePanel.Visible = visible;
+                layoutChanged = true;
+            }
+        }
+        if (_groupNewButton is not null)
+        {
+            bool enabled = CustomGroups.Count < Groups.MaxGroups;
+            if (_groupNewButton.Enabled != enabled)
+            {
+                _groupNewButton.Enabled = enabled;
+            }
+        }
+        foreach (var (code, button) in _sourceButtons)
+        {
+            if (button.IsDisposed)
+            {
+                continue;
+            }
+            int count = CountMapsOfSource(code);
+            button.SetText($"{SourceShortLabel(code)} ({count})");
+            button.SetGroupActive(sourceActive && _sourceFilter == code);
+        }
+        _ = sources;
+        return layoutChanged;
+    }
+
+    private int GroupButtonWidth()
+    {
+        return Math.Max(120, _groupsFlow.ClientSize.Width - 4);
+    }
+
+    /// <summary>Подгоняет ширину кнопок групп при изменении размера панели.</summary>
+    private void ResizeGroupControls()
+    {
+        if (_refreshingGroups || _groupsFlow is null || _groupsFlow.IsDisposed)
+        {
+            return;
+        }
+        int width = GroupButtonWidth();
+        foreach (Control control in _groupsFlow.Controls)
+        {
+            if (control is FlatButton button && button.Height >= 36)
+            {
+                button.Width = width;
+            }
+            else if (control is Panel manage && manage.Height == 28)
+            {
+                manage.Width = width;
+                int half = Math.Max(40, (width - 4) / 2);
+                if (manage.Controls.Count == 2)
+                {
+                    manage.Controls[0].Width = half;
+                    manage.Controls[1].Location = new Point(half + 4, 0);
+                    manage.Controls[1].Width = Math.Max(40, width - half - 4);
+                }
+            }
+            else if (control is Panel separator && separator.Height == 1)
+            {
+                separator.Width = width;
+            }
+        }
+        if (_sourcesEmptyLabel is not null && !_sourcesEmptyLabel.IsDisposed)
+        {
+            var limit = new Size(width, 0);
+            if (_sourcesEmptyLabel.MaximumSize != limit)
+            {
+                _sourcesEmptyLabel.MaximumSize = limit;
+            }
+        }
+    }
+
+    /// <summary>Переключает активную группу: все карты, избранное или пользовательскую.</summary>
+    private void SetGroup(string group)
+    {
+        string? custom = group is "all" or "favorites" ? null : group;
+        if (custom is not null && Groups.Find(CustomGroups, custom) is null)
+        {
+            return;
+        }
+        bool favorites = group == "favorites";
+        if (favorites == _favoriteOnly && custom == _customGroupId && _sourceFilter is null)
+        {
+            return;
+        }
+        _sourceFilter = null;
+        _favoriteOnly = favorites;
+        _customGroupId = custom;
+        _page = 1;
+        if (custom is not null)
+        {
+            Log(Tr("group_custom_log", ("name", Groups.GroupName(CustomGroups, custom))));
+        }
+        else
+        {
+            Log(Tr(favorites ? "log_group_favorites" : "log_group_all"));
+        }
+        RefreshGroupsPanel();
+        // Список карт обновляется виртуально и без сброса прокрутки: при смене
+        // группы сохраняем позицию (она лишь ограничивается новым числом строк).
+        RequestFrame();
+    }
+
+    /// <summary>Выбирает источник в левой панели и показывает все его карты со статусом скачивания.</summary>
+    private void SelectSource(string source)
+    {
+        source = NormalizeSource(source);
+        if (source.Length == 0 || !ConnectedSources().Contains(source) || _sourceFilter == source)
+        {
+            return;
+        }
+        _sourceFilter = source;
+        _favoriteOnly = false;
+        _customGroupId = null;
+        _page = 1;
+        Log(Tr("log_source_filter", ("source", SourceShortLabel(source))));
+        RefreshGroupsPanel();
+        RequestFrame();
+    }
+
+    /// <summary>Переводит код ошибки модели групп в понятное сообщение интерфейса.</summary>
+    private string GroupErrorMessage(string code, string name = "")
+    {
+        return code switch
+        {
+            Groups.ErrorEmpty => Tr("group_error_empty"),
+            Groups.ErrorTooLong => Tr("group_error_long", ("n", Groups.MaxNameLength)),
+            Groups.ErrorDuplicate => Tr("group_error_duplicate", ("name", name.Trim())),
+            Groups.ErrorMissing => Tr("group_error_missing"),
+            Groups.ErrorLimit => Tr("group_error_limit", ("n", Groups.MaxGroups)),
+            _ => string.IsNullOrEmpty(code) ? Tr("group_error_missing") : code,
+        };
+    }
+
+    /// <summary>Сохраняет список групп в конфигурации и планирует запись на диск.</summary>
+    private void StoreGroups()
+    {
+        MarkConfigDirty();
+    }
+
+    /// <summary>Создаёт пользовательскую группу через диалог ввода имени.</summary>
+    internal GroupModel? CreateCustomGroup(bool select)
+    {
+        if (CustomGroups.Count >= Groups.MaxGroups)
+        {
+            DarkDialog.Show(this, Tr("group_error_limit", ("n", Groups.MaxGroups)), AppInfo.AppName,
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return null;
+        }
+        string? name = InputDialog.Prompt(this, Tr("group_create_title"), Tr("group_create_prompt"), "",
+            "OK", Tr("cancel"), Groups.MaxNameLength, Tr("group_name_counter"));
+        if (name is null)
+        {
+            return null;
+        }
+        GroupModel group;
+        try
+        {
+            group = Groups.Create(CustomGroups, name);
+        }
+        catch (GroupError error)
+        {
+            DarkDialog.Show(this, GroupErrorMessage(error.Code, name), AppInfo.AppName,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return null;
+        }
+        StoreGroups();
+        Log(Tr("group_log_created", ("name", group.Name)));
+        RefreshGroupsPanel();
+        if (select)
+        {
+            SetGroup(group.Id);
+        }
+        return group;
+    }
+
+    /// <summary>Переименовывает выбранную пользовательскую группу.</summary>
+    private void RenameCustomGroup()
+    {
+        var group = _customGroupId is not null ? Groups.Find(CustomGroups, _customGroupId) : null;
+        if (group is null)
+        {
+            return;
+        }
+        string oldName = group.Name;
+        string? name = InputDialog.Prompt(this, Tr("group_rename_title"), Tr("group_rename_prompt"), oldName,
+            "OK", Tr("cancel"), Groups.MaxNameLength, Tr("group_name_counter"));
+        if (name is null)
+        {
+            return;
+        }
+        try
+        {
+            Groups.Rename(CustomGroups, group.Id, name);
+        }
+        catch (GroupError error)
+        {
+            DarkDialog.Show(this, GroupErrorMessage(error.Code, name), AppInfo.AppName,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        StoreGroups();
+        Log(Tr("group_log_renamed", ("old", oldName), ("new", name.Trim())));
+        RefreshGroupsPanel();
+        RequestFrame();
+    }
+
+    /// <summary>Удаляет выбранную группу после подтверждения; сами карты остаются.</summary>
+    private void DeleteCustomGroup()
+    {
+        var group = _customGroupId is not null ? Groups.Find(CustomGroups, _customGroupId) : null;
+        if (group is null)
+        {
+            return;
+        }
+        var answer = DarkDialog.Show(this, Tr("group_delete_text", ("name", group.Name)),
+            Tr("group_delete_title"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (answer != DialogResult.Yes)
+        {
+            return;
+        }
+        string name = group.Name;
+        Groups.Delete(CustomGroups, group.Id);
+        _customGroupId = null;
+        _favoriteOnly = false;
+        _page = 1;
+        StoreGroups();
+        Log(Tr("group_log_deleted", ("name", name)));
+        RefreshGroupsPanel();
+        RequestFrame(true);
+    }
+
+    /// <summary>Устанавливает точный состав групп для одной карты и сохраняет его.</summary>
+    internal List<string> SetMapGroupsFor(string pid, IEnumerable<string> selectedIds)
+    {
+        if (!_state.Maps.TryGetValue(pid, out var map))
+        {
+            return new List<string>();
+        }
+        var names = Groups.SetMapGroups(CustomGroups, pid, selectedIds);
+        StoreGroups();
+        BumpRevision(pid);
+        Log(Tr("group_log_maps_saved", ("name", MapDisplayTitle(pid)),
+            ("groups", names.Count > 0 ? string.Join(", ", names) : Tr("group_none"))));
+        RefreshGroupsPanel();
+        RequestFrame();
+        return names;
+    }
+
+    /// <summary>Открывает модальный диалог выбора групп для карты.</summary>
+    internal void ShowMapGroupsFor(string pid)
+    {
+        if (!_state.Maps.ContainsKey(pid))
+        {
+            return;
+        }
+        using var form = new MapGroupsForm(this, pid);
+        _groupForm = form;
+        Log(Tr("log_groups_open", ("title", MapDisplayTitle(pid))));
+        PrepareModal(form, "groups", 470, 410, rememberPosition: true);
+        try
+        {
+            form.ShowDialog(this);
+        }
+        finally
+        {
+            _groupForm = null;
+        }
+    }
+
+    // ============================== избранное ================================
+
+    /// <summary>Переключает избранное у карты и обновляет связанные панели.</summary>
+    internal void ToggleFavorite(string pid)
+    {
+        if (!_state.Maps.TryGetValue(pid, out var map))
+        {
+            return;
+        }
+        bool value = !map.Favorite;
+        map.Favorite = value;
+        BumpRevision(pid);
+        TouchCache();
+        Log(Tr(value ? "log_favorite_on" : "log_favorite_off", ("name", MapDisplayTitle(pid))));
+        // Точечно: счётчики групп и подпись обновляются на месте, у карточки
+        // меняется только звёздочка, обложка не пересоздаётся.
+        UpdateCounts();
+        if (_favoriteOnly)
+        {
+            // В фильтре «Избранное» карта появилась или исчезла — нужен новый набор строк.
+            RequestFrame();
+        }
+        else
+        {
+            UpdateMapRow(pid);
+        }
+        RefreshDetailPanel();
+        if (_detailWindows.TryGetValue(pid, out var window) && !window.IsDisposed)
+        {
+            window.RefreshFromMain();
+        }
+    }
+
+    /// <summary>Пересобирает данные одной строки и просит список перерисовать только её.</summary>
+    private void UpdateMapRow(string pid)
+    {
+        if (_mapView is null || _mapView.IsDisposed || !_state.Maps.TryGetValue(pid, out var map))
+        {
+            return;
+        }
+        int index = _currentRows.FindIndex(row => row.Id == pid);
+        if (index < 0)
+        {
+            return;
+        }
+        _currentRows[index] = BuildRow(map);
+        _mapView.SetRows(_currentRows, _selectedPid, false);
+    }
+
+    // ============================== имена карт ===============================
+
+    /// <summary>Проверяет, является ли имя карты скайбоксом.</summary>
+    internal static bool IsSkyboxName(string? name)
+    {
+        string low = (name ?? "").Trim().ToLowerInvariant();
+        return low.Length > 0 && (low.Contains("skybox") || low.EndsWith("_sky") ||
+                                  low.EndsWith("_3dsky") || low.EndsWith("3dsky"));
+    }
+
+    /// <summary>Играбельные имена карты в исходном порядке без дублей.</summary>
+    internal List<string> NormalMapNames(MapInfo map)
+    {
+        var result = new List<string>();
+        foreach (var value in map.MapNames)
+        {
+            string name = (value ?? "").Trim();
+            if (name.Length > 0 && !IsSkyboxName(name) && !result.Contains(name))
+            {
+                result.Add(name);
+            }
+        }
+        return result;
+    }
+
+    internal List<string> SkyboxNames(MapInfo map)
+    {
+        var result = new List<string>();
+        foreach (var value in map.Skyboxes)
+        {
+            string name = (value ?? "").Trim();
+            if (name.Length > 0 && !result.Contains(name))
+            {
+                result.Add(name);
+            }
+        }
+        return result;
+    }
+
+    internal List<string> PrefabNames(MapInfo map)
+    {
+        var result = new List<string>();
+        foreach (var value in map.Prefabs)
+        {
+            string name = (value ?? "").Trim();
+            if (name.Length > 0 && !result.Contains(name))
+            {
+                result.Add(name);
+            }
+        }
+        return result;
+    }
+
+    internal List<string> AllMapNames(MapInfo map)
+    {
+        return NormalMapNames(map).Concat(SkyboxNames(map)).Concat(PrefabNames(map)).ToList();
+    }
+
+    /// <summary>Секции имён для панели и окна подробностей: карты, skybox, prefabs.</summary>
+    internal List<(string Key, List<string> Names)> NameSections(MapInfo map)
+    {
+        var sections = new List<(string Key, List<string> Names)>();
+        var pairs = new (string Key, List<string> Names)[]
+        {
+            ("bsp_names_n", NormalMapNames(map)),
+            ("skybox_names_n", SkyboxNames(map)),
+            ("prefab_names_n", PrefabNames(map)),
+        };
+        foreach (var (key, names) in pairs)
+        {
+            if (names.Count > 0)
+            {
+                sections.Add((key, names));
+            }
+        }
+        return sections;
+    }
+
+    /// <summary>Имя карты, выбранное для запуска: сохранённый выбор или основное имя.</summary>
+    internal string SelectedMapName(string pid)
+    {
+        if (!_state.Maps.TryGetValue(pid, out var map))
+        {
+            return "";
+        }
+        var names = AllMapNames(map);
+        if (_selectedMapNames.TryGetValue(pid, out var selected) && names.Contains(selected))
+        {
+            return selected;
+        }
+        string primary = (map.MapName ?? "").Trim();
+        var normal = NormalMapNames(map);
+        string chosen = names.Contains(primary) ? primary : (normal.Count > 0 ? normal[0] : (names.Count > 0 ? names[0] : ""));
+        if (chosen.Length > 0)
+        {
+            _selectedMapNames[pid] = chosen;
+        }
+        return chosen;
+    }
+
+    /// <summary>Запоминает выбранное внутреннее имя карты и обновляет панели.</summary>
+    internal void SelectMapName(string pid, string name)
+    {
+        if (!_state.Maps.TryGetValue(pid, out var map))
+        {
+            return;
+        }
+        name = (name ?? "").Trim();
+        if (name.Length == 0 || !AllMapNames(map).Contains(name))
+        {
+            return;
+        }
+        if (_selectedMapNames.TryGetValue(pid, out var old) && old == name)
+        {
+            return;
+        }
+        _selectedMapNames[pid] = name;
+        _detailDirty = true;
+        Log(Tr("log_map_choice", ("name", name)));
+        RefreshDetailPanel();
+        if (_detailWindows.TryGetValue(pid, out var window) && !window.IsDisposed)
+        {
+            window.RefreshFromMain();
+        }
+    }
+
+    // ============================== доступность запуска ======================
+
+    internal (bool Ok, string Reason) LaunchAvailability(string pid)
+    {
+        if (!_state.Maps.TryGetValue(pid, out var map))
+        {
+            return (false, "");
+        }
+        if (_pending.Contains(pid) || _activePid == pid)
+        {
+            return (false, Tr("launch_reason_pending"));
+        }
+        if (!map.Installed)
+        {
+            return (false, Tr("launch_reason_not_installed"));
+        }
+        if (!pid.All(char.IsDigit))
+        {
+            return (false, Tr("launch_reason_no_id"));
+        }
+        string name = SelectedMapName(pid);
+        if (name.Length == 0 || map.MapSrc != "vpk" || !CoreLib.IsValidMapName(name))
+        {
+            return (false, Tr("launch_reason_no_name"));
+        }
+        if (string.IsNullOrEmpty(CoreLib.FindSteamExe()))
+        {
+            return (false, Tr("launch_reason_steam_missing"));
+        }
+        return (true, "");
+    }
+
+    internal bool CanDownload(string pid)
+    {
+        return _state.Maps.TryGetValue(pid, out var map) && map.Cloud is not null &&
+               !string.IsNullOrWhiteSpace(_state.Config.WorkshopPath) &&
+               !_pending.Contains(pid) && _activePid != pid;
+    }
+
+    /// <summary>Идёт ли для карты загрузка или обновление прямо сейчас.</summary>
+    internal bool IsBusy(string pid) => _pending.Contains(pid) || _activePid == pid;
+
+    // ============================== тексты для подробностей =================
+
+    /// <summary>Сведения о размерах и датах: локальная копия, Steam, архив источника.</summary>
+    internal List<string> DetailDataLines(MapInfo map, bool includeAdded = true)
+    {
+        var cloud = map.Cloud;
+        long localSize = map.LocalSize;
+        long steamSize = map.WsSize;
+        long archiveSize = cloud?.Size ?? 0;
+        string localLine = $"{Tr("size_local")}: {(localSize > 0 ? CoreLib.Human(localSize) : "???")}  ·  " +
+                           $"{Tr("local_ver")}: {CoreLib.Fdate(map.LocalTs, "???")}";
+        string steamLine = $"{Tr("size_ws")}: {(steamSize > 0 ? CoreLib.Human(steamSize) : "???")}  ·  " +
+                           $"{Tr("ws_updated")}: {CoreLib.Fdate(map.WsUpdated, "???")}";
+        if (includeAdded)
+        {
+            steamLine += $"  ·  {Tr("ws_added")}: {CoreLib.Fdate(map.WsCreated, "???")}";
+        }
+        string archiveLine = $"{Tr("size_cloud")}: {(archiveSize > 0 ? CoreLib.Human(archiveSize) : "???")}  ·  " +
+                             $"{Tr("cloud_ver")}: {CoreLib.Fdate(cloud?.Modified, "???")}";
+        return new List<string> { localLine, steamLine, archiveLine };
+    }
+
+    /// <summary>Человеческое описание источника установленной копии.</summary>
+    internal string DownloadSourceText(MapInfo map)
+    {
+        if (!map.Installed)
+        {
+            return Tr("download_source_pending");
+        }
+        string source = (map.DownloadSource ?? "").Trim().ToLowerInvariant();
+        string key = source switch
+        {
+            "steam" => "download_source_steam",
+            "yandex" => "download_source_yandex",
+            "web" => "download_source_web",
+            _ => "download_source_unknown",
+        };
+        return Tr(key);
+    }
+
+    /// <summary>Поясняющая заметка о состоянии карты для панели и подробностей.</summary>
+    internal string NoteFor(MapInfo map, string state)
+    {
+        var cloud = map.Cloud;
+        if (!string.IsNullOrEmpty(map.Problem))
+        {
+            return map.Problem;
+        }
+        if (map.Installed && map.HasVpk && string.IsNullOrEmpty(map.MapName) && map.Prefabs.Count > 0)
+        {
+            return Tr("note_prefab_only");
+        }
+        if (state == "unverified")
+        {
+            return Tr("note_unverified");
+        }
+        if (cloud?.Modified is > 0 && map.WsUpdated is > 0 && cloud.Modified < map.WsUpdated)
+        {
+            return Tr("note_stale");
+        }
+        if (state == "update" && map.Installed && string.IsNullOrEmpty(map.LocalSrc))
+        {
+            return Tr("note_nover");
+        }
+        if ((map.WsUpdated is null or 0) && map.Installed)
+        {
+            return Tr("note_nosteam");
+        }
+        if (map.Installed && map.HasVpk && string.IsNullOrEmpty(map.MapName))
+        {
+            return Tr("note_nomapname");
+        }
+        if (cloud is null)
+        {
+            return Tr("note_nocloud");
+        }
+        return "";
+    }
+
+    // ============================== миниатюры ================================
+
+    /// <summary>Возвращает обложку карты, вписанную в заданный размер (обрезка по центру).</summary>
+    internal Image? GetThumbnail(string pid, int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return null;
+        }
+        string? path = Storage.ExistingImagePath(_paths, pid);
+        if (path is null)
+        {
+            return null;
+        }
+        long mtime;
+        try
+        {
+            mtime = File.GetLastWriteTimeUtc(path).Ticks;
+        }
+        catch
+        {
+            return null;
+        }
+        string key = $"{pid}|{width}x{height}";
+        if (_thumbCache.TryGetValue(key, out var cached) && cached.Mtime == mtime && cached.Image is not null)
+        {
+            return cached.Image;
+        }
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var source = Image.FromStream(stream);
+            var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+            using (var graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                graphics.CompositingQuality = CompositingQuality.HighQuality;
+                // Масштабируем с заполнением: меньшая сторона покрывает кадр,
+                // а лишнее по центру обрезается, как в прежней версии.
+                float scale = Math.Max(width / (float)source.Width, height / (float)source.Height);
+                float sourceW = width / scale;
+                float sourceH = height / scale;
+                float sourceX = (source.Width - sourceW) / 2f;
+                float sourceY = (source.Height - sourceH) / 2f;
+                graphics.DrawImage(source, new Rectangle(0, 0, width, height),
+                    new RectangleF(sourceX, sourceY, sourceW, sourceH), GraphicsUnit.Pixel);
+            }
+            if (_thumbCache.Count > 320)
+            {
+                // Не освобождаем изображение, которое прямо сейчас показывает обложка:
+                // иначе PictureBox мог бы перерисоваться уже disposed-картинкой.
+                var shown = _detailView is not null && !_detailView.Cover.IsDisposed ? _detailView.Cover.Image : null;
+                foreach (var item in _thumbCache.Values)
+                {
+                    if (!ReferenceEquals(item.Image, shown))
+                    {
+                        item.Image.Dispose();
+                    }
+                }
+                _thumbCache.Clear();
+            }
+            _thumbCache[key] = (bitmap, mtime);
+            return bitmap;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Сбрасывает кэш миниатюр карты после загрузки нового превью.</summary>
+    private void InvalidateThumbnails(string pid)
+    {
+        string prefix = pid + "|";
+        var shown = _detailView is not null && !_detailView.Cover.IsDisposed ? _detailView.Cover.Image : null;
+        foreach (var key in _thumbCache.Keys.Where(item => item.StartsWith(prefix, StringComparison.Ordinal)).ToList())
+        {
+            var image = _thumbCache[key].Image;
+            // Показанную обложку заменит ближайшее обновление панели; её
+            // освободит сборщик мусора, а не dispose под работающим PictureBox.
+            if (!ReferenceEquals(image, shown))
+            {
+                image.Dispose();
+            }
+            _thumbCache.Remove(key);
+        }
+    }
+
+    // ============================== правая панель карты =====================
+
+    private const int DetailContentWidth = 391;
+
+    /// <summary>
+    /// Обновляет правую панель выбранной карты. Панель строится один раз;
+    /// при смене избранного, статуса или ревизии меняются только подписи и
+    /// доступность кнопок, а обложка не пересоздаётся.
+    /// </summary>
+    private void RefreshDetailPanel()
+    {
+        if (_detailBody is null || _detailBody.IsDisposed || _viewMode != "list")
+        {
+            return;
+        }
+        MapInfo? map = _selectedPid.Length > 0 && _state.Maps.TryGetValue(_selectedPid, out var found) ? found : null;
+        if (map is null)
+        {
+            if (_detailView is not null)
+            {
+                ClearDetailView();
+            }
+            _detailDirty = false;
+            _detailPidShown = "";
+            return;
+        }
+        EnsureDetailView();
+        if (_detailView is null)
+        {
+            return;
+        }
+        UpdateDetailView(_detailView, map);
+        _detailDirty = false;
+        _detailSig = $"{map.Id}|{_rev.GetValueOrDefault(map.Id)}|{_lang}";
+        _detailPidShown = _selectedPid;
+    }
+
+    /// <summary>Полностью очищает правую панель (например, когда карт нет).</summary>
+    private void ClearDetailView()
+    {
+        _detailView = null;
+        _detailSig = "";
+        if (_detailBody is null || _detailBody.IsDisposed)
+        {
+            return;
+        }
+        _detailBody.SuspendLayout();
+        foreach (Control control in _detailBody.Controls.Cast<Control>().ToList())
+        {
+            _detailBody.Controls.Remove(control);
+            control.Dispose();
+        }
+        _detailBody.ResumeLayout();
+        if (_detailScroll is not null && !_detailScroll.IsDisposed)
+        {
+            _detailScroll.RefreshLayout();
+        }
+    }
+
+    /// <summary>Создаёт подпись правой панели с тёмным фоном; высота задаётся при обновлении.</summary>
+    private static Label MakeDetailLabel(Font font, Color color)
+    {
+        return new Label
+        {
+            Text = "",
+            AutoSize = false,
+            Width = DetailContentWidth,
+            Height = font.Height + 4,
+            ForeColor = color,
+            BackColor = Theme.Head,
+            Font = font,
+            UseMnemonic = false,
+        };
+    }
+
+    /// <summary>Вычисляет высоту перенесённого текста подписи для ширины панели.</summary>
+    private static int DetailLabelHeight(string text, Font font, int width)
+    {
+        var measured = TextRenderer.MeasureText(string.IsNullOrEmpty(text) ? " " : text, font,
+            new Size(width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding |
+                                          TextFormatFlags.TextBoxControl);
+        return Math.Max(font.Height + 2, measured.Height + 4);
+    }
+
+    /// <summary>Обновляет текст, цвет, шрифт и высоту подписи, если они изменились.</summary>
+    private static void SetDetailLabel(Label label, string text, Color color, Font font, int width)
+    {
+        bool changed = false;
+        if (label.Text != text)
+        {
+            label.Text = text;
+            changed = true;
+        }
+        if (label.ForeColor != color)
+        {
+            label.ForeColor = color;
+            changed = true;
+        }
+        if (!ReferenceEquals(label.Font, font))
+        {
+            label.Font = font;
+            changed = true;
+        }
+        int height = DetailLabelHeight(text, font, width);
+        if (label.Height != height)
+        {
+            label.Height = height;
+            changed = true;
+        }
+        if (changed)
+        {
+            label.Invalidate();
+        }
+    }
+
+    /// <summary>Показывает или скрывает необязательную подпись (занятость, выбранное имя, заметка).</summary>
+    private static void SetOptionalDetailLabel(Label label, string text, Color color, Font font, int width, bool visible)
+    {
+        if (label.Visible != visible)
+        {
+            label.Visible = visible;
+        }
+        if (visible)
+        {
+            SetDetailLabel(label, text, color, font, width);
+        }
+    }
+
+    /// <summary>Строит элементы правой панели один раз для текущего экземпляра интерфейса.</summary>
+    private void EnsureDetailView()
+    {
+        if (_detailView is not null && _detailView.Title is not null && !_detailView.Title.IsDisposed)
+        {
+            return;
+        }
+        const int width = DetailContentWidth;
+        _detailBody.SuspendLayout();
+        var view = new DetailView();
+        void Add(Control control, int top, int left = 14, int right = 14, int bottom = 0)
+        {
+            control.Width = width;
+            control.Margin = new Padding(left, top, right, bottom);
+            _detailBody.Controls.Add(control);
+        }
+
+        view.Title = MakeDetailLabel(Theme.Heading, Theme.Text);
+        Add(view.Title, 12);
+
+        var cover = new PictureBox
+        {
+            Height = 220,
+            BackColor = Theme.Field,
+            SizeMode = PictureBoxSizeMode.StretchImage,
+            Margin = new Padding(0),
+        };
+        // Выбранная карта получает акцентную рамку вокруг обложки.
+        cover.Paint += (_, args) =>
+        {
+            using var pen = new Pen(Theme.Accent, 2f);
+            args.Graphics.DrawRectangle(pen, 1, 1, cover.Width - 3, cover.Height - 3);
+        };
+        view.Cover = cover;
+        Add(cover, 6);
+
+        // Метки режима, состояния и ID в одной строке.
+        view.Chips = new Panel { Height = 26, BackColor = Theme.Head, Margin = new Padding(0) };
+        view.ModeBadge = new Label
+        {
+            AutoSize = true,
+            ForeColor = Theme.Ink,
+            Font = Theme.Chip,
+            Padding = new Padding(8, 2, 8, 2),
+            Location = new Point(0, 1),
+            UseMnemonic = false,
+        };
+        view.StatusBadge = new Label
+        {
+            AutoSize = true,
+            ForeColor = Theme.Ink,
+            Font = Theme.Chip,
+            Padding = new Padding(8, 2, 8, 2),
+            Location = new Point(0, 1),
+            UseMnemonic = false,
+        };
+        view.IdLabel = new Label
+        {
+            AutoSize = false,
+            Size = new Size(120, 24),
+            TextAlign = ContentAlignment.MiddleRight,
+            ForeColor = Theme.Sub,
+            BackColor = Theme.Head,
+            Font = Theme.Mono,
+            Location = new Point(width - 120, 1),
+            UseMnemonic = false,
+        };
+        view.Chips.Controls.AddRange(new Control[] { view.ModeBadge, view.StatusBadge, view.IdLabel });
+        Add(view.Chips, 8);
+
+        view.Busy = MakeDetailLabel(Theme.Chip, Theme.Upd);
+        view.Busy.Visible = false;
+        Add(view.Busy, 3);
+
+        view.Author = MakeDetailLabel(Theme.Body, Theme.Sub);
+        Add(view.Author, 6);
+
+        view.SelectedName = MakeDetailLabel(Theme.MonoBold, Theme.Accent);
+        view.SelectedName.Visible = false;
+        Add(view.SelectedName, 6);
+
+        view.Launch = new FlatButton("", FlatButtonKind.Accent)
+        {
+            AutoSize = false,
+            Height = 44,
+            Font = Theme.Launch,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Margin = new Padding(0),
+        };
+        view.Launch.Click += (_, _) =>
+        {
+            if (_detailView is not null)
+            {
+                LaunchGame(_detailView.Pid);
+            }
+        };
+        Add(view.Launch, 6);
+
+        view.LaunchReason = MakeDetailLabel(Theme.Body, Theme.Upd);
+        view.LaunchReason.Visible = false;
+        Add(view.LaunchReason, 2);
+
+        // Сетка из двух колонок: скачать/обновить, сведения, избранное,
+        // группы, папка, Workshop, подробности и удаление.
+        view.Actions = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            RowCount = 4,
+            Height = 148,
+            BackColor = Theme.Head,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+        };
+        view.Actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        view.Actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        for (int row = 0; row < 4; row++)
+        {
+            view.Actions.RowStyles.Add(new RowStyle(SizeType.Percent, 25f));
+        }
+        FlatButton ActionButton(bool accent, bool danger, Action click)
+        {
+            var button = new FlatButton("", accent ? FlatButtonKind.Accent : (danger ? FlatButtonKind.Danger : FlatButtonKind.Normal))
+            {
+                AutoSize = false,
+                Dock = DockStyle.Fill,
+                Height = 30,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Margin = new Padding(2),
+            };
+            button.Click += (_, _) => click();
+            return button;
+        }
+        view.Download = ActionButton(true, false, () => { if (_detailView is not null) QueueOne(_detailView.Pid); });
+        view.Refresh = ActionButton(false, false, () => { if (_detailView is not null) RefreshMapMeta(_detailView.Pid); });
+        view.Favorite = ActionButton(false, false, () => { if (_detailView is not null) ToggleFavorite(_detailView.Pid); });
+        view.Groups = ActionButton(false, false, () => { if (_detailView is not null) ShowMapGroupsFor(_detailView.Pid); });
+        view.OpenFolder = ActionButton(false, false, () => { if (_detailView is not null) OpenFolder(_detailView.Pid); });
+        view.Workshop = ActionButton(false, false, () => { if (_detailView is not null) OpenWorkshop(_detailView.Pid); });
+        view.Details = ActionButton(false, false, () => { if (_detailView is not null) ShowMapDetails(_detailView.Pid); });
+        view.Delete = ActionButton(false, true, () => { if (_detailView is not null) DeleteOne(_detailView.Pid); });
+        var buttons = new[]
+        {
+            view.Download, view.Refresh, view.Favorite, view.Groups,
+            view.OpenFolder, view.Workshop, view.Details, view.Delete,
+        };
+        for (int index = 0; index < buttons.Length; index++)
+        {
+            view.Actions.Controls.Add(buttons[index], index % 2, index / 2);
+        }
+        Add(view.Actions, 6, 12, 12, 0);
+        view.Actions.Width = width;
+
+        // Контейнер имён карты (секции и строки выбора) пересобирается только
+        // при изменении состава имён, а не при каждом обновлении карточки.
+        view.Names = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = false,
+            BackColor = Theme.Head,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+            Width = width,
+            Height = 1,
+        };
+        Add(view.Names, 0);
+
+        view.DataLines = new Label[3];
+        for (int index = 0; index < view.DataLines.Length; index++)
+        {
+            view.DataLines[index] = MakeDetailLabel(Theme.Small, Theme.Sub);
+            Add(view.DataLines[index], 3);
+        }
+        view.Note = MakeDetailLabel(Theme.Small, Theme.Upd);
+        view.Note.Visible = false;
+        Add(view.Note, 3);
+
+        view.Spacer = new Panel { Height = 10, BackColor = Theme.Head, Margin = new Padding(0) };
+        Add(view.Spacer, 0);
+
+        _detailView = view;
+        _detailBody.ResumeLayout(true);
+    }
+
+    /// <summary>Обновляет данные выбранной карты в уже созданных элементах правой панели.</summary>
+    private void UpdateDetailView(DetailView view, MapInfo map)
+    {
+        const int width = DetailContentWidth;
+        string pid = map.Id;
+        bool pidChanged = view.Pid != pid;
+        view.Pid = pid;
+
+        string title = string.IsNullOrEmpty(map.Title) ? $"ID {pid}" : map.Title;
+        SetDetailLabel(view.Title, title, Theme.Text, Theme.Heading, width);
+
+        // Обложку перерисовываем только если это другая карта или изменилось
+        // само изображение (тот же кэшированный Bitmap повторно не назначаем).
+        var image = GetThumbnail(pid, width, 220);
+        if (!ReferenceEquals(view.Cover.Image, image))
+        {
+            view.Cover.Image = image;
+        }
+
+        string state = CoreLib.StatusOf(map, _state.Config.SizeMatchPercent, _state.Config.SizeMatchMinBytes);
+        string modeKey = map.Mode is "ZE" or "ZM" or "MG" ? map.Mode : "OTHER";
+        string modeText = modeKey == "OTHER" ? ModeText("OTHER") : modeKey;
+        if (view.ModeBadge.Text != modeText)
+        {
+            view.ModeBadge.Text = modeText;
+        }
+        if (view.ModeBadge.BackColor != Theme.ModeColor(modeKey))
+        {
+            view.ModeBadge.BackColor = Theme.ModeColor(modeKey);
+        }
+        view.ModeBadge.Location = new Point(0, 1);
+        string statusText = StatusText(state);
+        if (view.StatusBadge.Text != statusText)
+        {
+            view.StatusBadge.Text = statusText;
+        }
+        if (view.StatusBadge.BackColor != Theme.StatusColor(state))
+        {
+            view.StatusBadge.BackColor = Theme.StatusColor(state);
+        }
+        view.StatusBadge.Location = new Point(view.ModeBadge.PreferredWidth + 8, 1);
+        string idText = $"ID {pid}";
+        if (view.IdLabel.Text != idText)
+        {
+            view.IdLabel.Text = idText;
+        }
+
+        bool busy = _pending.Contains(pid) || _activePid == pid;
+        SetOptionalDetailLabel(view.Busy, Tr("downloading"), Theme.Upd, Theme.Chip, width, busy);
+
+        string authorText = $"{Tr("author")}: {(string.IsNullOrEmpty(map.Author) ? "…" : map.Author)}";
+        SetDetailLabel(view.Author, authorText, Theme.Sub, Theme.Body, width);
+
+        string selectedName = SelectedMapName(pid);
+        SetOptionalDetailLabel(view.SelectedName, Tr("launch_selected", ("name", selectedName)), Theme.Accent,
+            Theme.MonoBold, width, selectedName.Length > 0);
+
+        var (available, launchReason) = LaunchAvailability(pid);
+        if (view.Launch.Enabled != available)
+        {
+            view.Launch.Enabled = available;
+        }
+        string launchText = Tr("launch_game");
+        if (view.Launch.Text != launchText)
+        {
+            view.Launch.Text = launchText;
+        }
+        SetOptionalDetailLabel(view.LaunchReason, launchReason, Theme.Upd, Theme.Body, width, launchReason.Length > 0);
+
+        bool installed = map.Installed;
+        bool canDownload = CanDownload(pid);
+        view.Download.SetText(state == "missing" ? Tr("download") : Tr("update"));
+        SetButtonEnabled(view.Download, canDownload);
+        view.Refresh.SetText(Tr("refresh_one_meta"));
+        view.Favorite.SetText(Tr(map.Favorite ? "favorite_remove" : "favorite_add"));
+        view.Groups.SetText(Tr("groups_for_map_btn"));
+        view.OpenFolder.SetText(Tr("open_folder"));
+        SetButtonEnabled(view.OpenFolder, installed);
+        view.Workshop.SetText(Tr("workshop"));
+        view.Details.SetText(Tr("details"));
+        view.Delete.SetText(Tr("delete"));
+        SetButtonEnabled(view.Delete, installed);
+
+        UpdateDetailNames(view, map, pid, selectedName, width);
+
+        var lines = DetailDataLines(map, includeAdded: false);
+        for (int index = 0; index < view.DataLines.Length && index < lines.Count; index++)
+        {
+            SetDetailLabel(view.DataLines[index], lines[index], Theme.Sub, Theme.Small, width);
+        }
+        string note = NoteFor(map, state);
+        SetOptionalDetailLabel(view.Note, note, Theme.Upd, Theme.Small, width, note.Length > 0);
+
+        _detailBody.PerformLayout();
+        if (pidChanged)
+        {
+            _detailScroll.ScrollToTop();
+        }
+        else
+        {
+            _detailScroll.RefreshLayout();
+        }
+    }
+
+    /// <summary>Меняет доступность кнопки только при реальном изменении состояния.</summary>
+    private static void SetButtonEnabled(Control button, bool enabled)
+    {
+        if (button.Enabled != enabled)
+        {
+            button.Enabled = enabled;
+        }
+    }
+
+    /// <summary>Пересобирает контейнер имён карты только если изменился его состав или выбранное имя.</summary>
+    private void UpdateDetailNames(DetailView view, MapInfo map, string pid, string selectedName, int width)
+    {
+        var sections = NameSections(map);
+        string signature = $"{pid}|{selectedName}|{_lang}|" +
+                           string.Join("|", sections.Select(section => section.Key + ":" + string.Join(",", section.Names)));
+        if (view.NamesSig == signature)
+        {
+            return;
+        }
+        view.NamesSig = signature;
+        view.Names.SuspendLayout();
+        foreach (Control control in view.Names.Controls.Cast<Control>().ToList())
+        {
+            view.Names.Controls.Remove(control);
+            control.Dispose();
+        }
+        int total = 0;
+        void Add(Control control, int top)
+        {
+            control.Width = width;
+            control.Margin = new Padding(0, top, 0, 0);
+            view.Names.Controls.Add(control);
+            total += top + control.Height + control.Margin.Bottom;
+        }
+        if (sections.Count == 0)
+        {
+            var unknown = MakeDetailLabel(Theme.Body, Theme.Sub);
+            SetDetailLabel(unknown, Tr("map_name_unknown"), Theme.Sub, Theme.Body, width);
+            unknown.Margin = new Padding(0, 4, 0, 0);
+            Add(unknown, 4);
+        }
+        else
+        {
+            var headerFont = new Font("Segoe UI", 8.25f, FontStyle.Bold, GraphicsUnit.Point);
+            foreach (var (key, names) in sections)
+            {
+                var header = MakeDetailLabel(headerFont, Theme.Accent);
+                SetDetailLabel(header, Tr(key, ("n", names.Count)), Theme.Accent, headerFont, width);
+                Add(header, 10);
+                foreach (var name in names)
+                {
+                    bool current = name == selectedName;
+                    var button = new FlatButton((current ? "● " : "○ ") + name, FlatButtonKind.Item)
+                    {
+                        AutoSize = false,
+                        Height = 27,
+                        TextAlign = ContentAlignment.MiddleLeft,
+                        Margin = new Padding(0),
+                    };
+                    button.SetSelected(current);
+                    string chosen = name;
+                    button.Click += (_, _) => SelectMapName(pid, chosen);
+                    Add(button, 2);
+                }
+            }
+        }
+        view.Names.Height = Math.Max(1, total);
+        view.Names.ResumeLayout(true);
+    }
+}

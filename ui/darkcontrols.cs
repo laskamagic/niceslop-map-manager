@@ -1,0 +1,598 @@
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using NiceSlop.Core;
+
+namespace NiceSlop.UI;
+
+/// <summary>
+/// Тёмный флажок собственной отрисовки: читаемая рамка, тёмная заливка и
+/// голубая галочка. Системный FlatStyle.Flat на тёмной теме рисовал серый
+/// квадрат, который сливался с фоном секции.
+/// </summary>
+public sealed class DarkCheckBox : CheckBox
+{
+    private bool _hovered;
+
+    public DarkCheckBox(string text, bool value, Color background)
+    {
+        Text = text;
+        Checked = value;
+        AutoSize = true;
+        BackColor = background;
+        ForeColor = Theme.Text;
+        Font = Theme.Body;
+        FlatStyle = FlatStyle.Flat;
+        Cursor = Cursors.Hand;
+        UseMnemonic = false;
+        Margin = new Padding(0);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+    }
+
+    /// <summary>Размер флажка: квадрат 16 px, зазор и текст, при нехватке ширины текст переносится.</summary>
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        int limit = proposedSize.Width > 0 && proposedSize.Width < 10000 ? proposedSize.Width : int.MaxValue;
+        if (MaximumSize.Width > 0)
+        {
+            limit = Math.Min(limit, MaximumSize.Width);
+        }
+        int textLimit = limit == int.MaxValue ? int.MaxValue : Math.Max(40, limit - 26);
+        var measured = TextRenderer.MeasureText(string.IsNullOrEmpty(Text) ? " " : Text, Font,
+            new Size(textLimit, int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
+        int width = 26 + (limit == int.MaxValue ? measured.Width : Math.Min(measured.Width, textLimit));
+        return new Size(Math.Max(24, width + 2), Math.Max(22, measured.Height + 6));
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(BackColor);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        const int box = 16;
+        int top = Math.Max(1, (Height - box) / 2);
+        var boxRect = new Rectangle(1, top, box, box);
+        using (var fill = new SolidBrush(Theme.Field))
+        {
+            g.FillRectangle(fill, boxRect);
+        }
+        Color border = !Enabled ? Theme.Miss : (Focused || _hovered ? Theme.AccentHi : Theme.BtnHi);
+        using (var pen = new Pen(border, Focused ? 1.6f : 1.2f))
+        {
+            g.DrawRectangle(pen, boxRect.X, boxRect.Y, boxRect.Width - 1, boxRect.Height - 1);
+        }
+        if (Checked)
+        {
+            using var check = new Pen(Enabled ? Theme.Accent : Theme.Miss, 2.1f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round,
+            };
+            g.DrawLines(check, new[]
+            {
+                new PointF(boxRect.X + 3.6f, boxRect.Y + 8.2f),
+                new PointF(boxRect.X + 6.8f, boxRect.Y + 11.6f),
+                new PointF(boxRect.X + 12.6f, boxRect.Y + 4.6f),
+            });
+        }
+        var textRect = new Rectangle(24, 0, Math.Max(10, Width - 24), Height);
+        TextRenderer.DrawText(g, Text, Font, textRect, Enabled ? Theme.Text : Theme.Miss,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak |
+            TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.TextBoxControl);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+        _hovered = true;
+        Invalidate();
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        _hovered = false;
+        Invalidate();
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        Invalidate();
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        base.OnLostFocus(e);
+        Invalidate();
+    }
+}
+
+/// <summary>
+/// Многостроный тёмный список строк (пути к папке 730) с собственной полосой
+/// прокрутки. Умеет выбор мышью и клавиатурой, наведение и прокрутку колесом.
+/// </summary>
+public sealed class DarkListBox : Control
+{
+    private readonly List<string> _items = new();
+    private readonly DarkScrollBar _bar;
+    private int _selectedIndex = -1;
+    private int _hover = -1;
+    private int _scrollRow;
+    public const int RowHeight = 26;
+
+    public event EventHandler? SelectedIndexChanged;
+
+    public IReadOnlyList<string> Items => _items;
+    public int SelectedIndex => _selectedIndex;
+    public string SelectedItem => _selectedIndex >= 0 && _selectedIndex < _items.Count ? _items[_selectedIndex] : "";
+
+    public DarkListBox()
+    {
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        BackColor = Theme.Field;
+        ForeColor = Theme.Text;
+        Font = Theme.Body;
+        TabStop = true;
+        Cursor = Cursors.Hand;
+        AccessibleRole = AccessibleRole.List;
+        _bar = new DarkScrollBar { Visible = false };
+        _bar.ScrollRequested += value =>
+        {
+            _scrollRow = value;
+            Invalidate();
+        };
+        Controls.Add(_bar);
+        _bar.MouseWheel += (_, e) => ScrollBy(-Math.Sign(e.Delta));
+        MouseWheel += (_, e) => ScrollBy(-Math.Sign(e.Delta));
+    }
+
+    private int VisibleRows => Math.Max(1, ClientSize.Height / RowHeight);
+    private int MaxScroll => Math.Max(0, _items.Count - VisibleRows);
+
+    /// <summary>Заменяет содержимое и выбранную строку, не поднимая лишних событий.</summary>
+    public void SetItems(IEnumerable<string> items, int selectedIndex)
+    {
+        _items.Clear();
+        _items.AddRange(items);
+        _selectedIndex = Math.Clamp(selectedIndex, -1, _items.Count - 1);
+        _hover = -1;
+        _scrollRow = 0;
+        EnsureSelectedVisible();
+        UpdateBar();
+        Invalidate();
+    }
+
+    /// <summary>Программно выбирает строку; SelectedIndexChanged при этом не вызывается.</summary>
+    public void SetSelectedIndex(int index)
+    {
+        _selectedIndex = Math.Clamp(index, -1, _items.Count - 1);
+        EnsureSelectedVisible();
+        UpdateBar();
+        Invalidate();
+    }
+
+    private void UpdateBar()
+    {
+        _bar.Bounds = new Rectangle(Math.Max(0, Width - 14), 1, 14, Math.Max(1, Height - 2));
+        _bar.Visible = _items.Count > VisibleRows;
+        _bar.SetMetrics(_items.Count, VisibleRows, _scrollRow);
+    }
+
+    private void EnsureSelectedVisible()
+    {
+        if (_selectedIndex >= 0)
+        {
+            if (_selectedIndex < _scrollRow)
+            {
+                _scrollRow = _selectedIndex;
+            }
+            else if (_selectedIndex >= _scrollRow + VisibleRows)
+            {
+                _scrollRow = _selectedIndex - VisibleRows + 1;
+            }
+        }
+        _scrollRow = Math.Clamp(_scrollRow, 0, MaxScroll);
+    }
+
+    private void ScrollBy(int rows)
+    {
+        int next = Math.Clamp(_scrollRow + rows, 0, MaxScroll);
+        if (next == _scrollRow)
+        {
+            return;
+        }
+        _scrollRow = next;
+        UpdateBar();
+        Invalidate();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (_bar is not null)
+        {
+            _scrollRow = Math.Clamp(_scrollRow, 0, MaxScroll);
+            UpdateBar();
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        UpdateBar();
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        Invalidate();
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        base.OnLostFocus(e);
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Theme.Field);
+        int textRight = Width - (_bar.Visible ? 16 : 2);
+        for (int row = 0; row < VisibleRows; row++)
+        {
+            int index = row + _scrollRow;
+            if (index >= _items.Count)
+            {
+                break;
+            }
+            int y = row * RowHeight;
+            bool selected = index == _selectedIndex;
+            bool hovered = index == _hover;
+            if (selected || hovered)
+            {
+                using var back = new SolidBrush(selected ? Theme.CardHi : Theme.Card);
+                g.FillRectangle(back, 1, y + 1, Math.Max(0, textRight - 1), RowHeight - 2);
+            }
+            if (selected)
+            {
+                using var marker = new SolidBrush(Theme.Accent);
+                g.FillRectangle(marker, 1, y + 1, 3, RowHeight - 2);
+            }
+            TextRenderer.DrawText(g, _items[index], Font,
+                new Rectangle(10, y, Math.Max(10, textRight - 12), RowHeight), selected ? Theme.Accent : Theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis |
+                TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        }
+        using var border = new Pen(Focused ? Theme.Accent : Theme.Panel, Focused ? 1.5f : 1f);
+        g.SmoothingMode = SmoothingMode.None;
+        g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+    }
+
+    private int IndexAt(Point point)
+    {
+        if (_bar.Visible && point.X >= Width - 14)
+        {
+            return -1;
+        }
+        int index = point.Y / RowHeight + _scrollRow;
+        return index >= 0 && index < _items.Count ? index : -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        int hover = IndexAt(e.Location);
+        if (hover != _hover)
+        {
+            _hover = hover;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hover != -1)
+        {
+            _hover = -1;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left)
+        {
+            return;
+        }
+        Focus();
+        int index = IndexAt(e.Location);
+        if (index >= 0 && index != _selectedIndex)
+        {
+            _selectedIndex = index;
+            EnsureSelectedVisible();
+            UpdateBar();
+            Invalidate();
+            SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    protected override bool IsInputKey(Keys keyData)
+    {
+        return keyData is Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.Enter or Keys.Space ||
+               base.IsInputKey(keyData);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (_items.Count == 0)
+        {
+            return;
+        }
+        int next = _selectedIndex;
+        switch (e.KeyCode)
+        {
+            case Keys.Up:
+                next = Math.Max(0, _selectedIndex - 1);
+                break;
+            case Keys.Down:
+                next = Math.Min(_items.Count - 1, _selectedIndex + 1);
+                break;
+            case Keys.Home:
+                next = 0;
+                break;
+            case Keys.End:
+                next = _items.Count - 1;
+                break;
+            case Keys.PageUp:
+                next = Math.Max(0, _selectedIndex - VisibleRows);
+                break;
+            case Keys.PageDown:
+                next = Math.Min(_items.Count - 1, _selectedIndex + VisibleRows);
+                break;
+            default:
+                return;
+        }
+        if (next != _selectedIndex)
+        {
+            _selectedIndex = next;
+            EnsureSelectedVisible();
+            UpdateBar();
+            Invalidate();
+            SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+        }
+        e.Handled = true;
+    }
+}
+
+/// <summary>
+/// Тёмный журнал с цветными строками: ошибки красные, предупреждения
+/// оранжевые, обычные события светлые. Использует RichTextBox без системной
+/// рамки и собственную тёмную полосу прокрутки.
+/// </summary>
+public sealed class DarkLogView : Control
+{
+    private const int EmGetLineCount = 0x00BA;
+    private const int EmGetFirstVisibleLine = 0x00CE;
+    private const int EmLineScroll = 0x00B6;
+    private readonly RichTextBox _rich;
+    private readonly DarkScrollBar _bar;
+    private bool _inLayout;
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    public DarkLogView(Font font)
+    {
+        BackColor = Theme.Field;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        _rich = new RichTextBox
+        {
+            Multiline = true,
+            ReadOnly = true,
+            BorderStyle = BorderStyle.None,
+            BackColor = Theme.Field,
+            ForeColor = Theme.Text,
+            Font = font,
+            WordWrap = true,
+            ScrollBars = RichTextBoxScrollBars.None,
+            DetectUrls = false,
+            TabStop = false,
+            ShortcutsEnabled = true,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+        };
+        _bar = new DarkScrollBar { Visible = false };
+        _bar.ScrollRequested += value => ScrollToLine(value);
+        _bar.MouseWheel += OnWheel;
+        _rich.MouseWheel += OnWheel;
+        _rich.KeyUp += (_, _) => SyncFromText();
+        _rich.KeyDown += (_, _) =>
+        {
+            try
+            {
+                BeginInvoke(new Action(SyncFromText));
+            }
+            catch
+            {
+                // Окно уже закрывается: синхронизация прокрутки не нужна.
+            }
+        };
+        _rich.Resize += (_, _) => { if (!_inLayout) { UpdateLayout(); SyncFromText(); } };
+        Resize += (_, _) => UpdateLayout();
+        Controls.Add(_rich);
+        Controls.Add(_bar);
+    }
+
+    /// <summary>Цвет строки журнала по уровню события.</summary>
+    public static Color ColorFor(LogLevel level) => level switch
+    {
+        LogLevel.Error => Theme.Zm,
+        LogLevel.Warn => Theme.Upd,
+        _ => Theme.Text,
+    };
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        UpdateLayout();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using var border = new Pen(Theme.Panel, 1f);
+        e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+    }
+
+    private int LineCount
+    {
+        get
+        {
+            EnsureHandle();
+            return Math.Max(1, (int)SendMessage(_rich.Handle, EmGetLineCount, IntPtr.Zero, IntPtr.Zero));
+        }
+    }
+
+    private int VisibleLines
+    {
+        get
+        {
+            int lineHeight = Math.Max(8, _rich.Font.Height + 1);
+            return Math.Max(1, _rich.ClientSize.Height / lineHeight);
+        }
+    }
+
+    private int MaxTop => Math.Max(0, LineCount - VisibleLines);
+
+    private void EnsureHandle()
+    {
+        if (!_rich.IsHandleCreated)
+        {
+            _ = _rich.Handle;
+        }
+    }
+
+    private void UpdateLayout()
+    {
+        if (_inLayout || IsDisposed)
+        {
+            return;
+        }
+        _inLayout = true;
+        try
+        {
+            const int border = 1;
+            const int barWidth = 14;
+            int textLeft = border + 6;
+            int textTop = border + 2;
+            int textWidth = Math.Max(20, Width - textLeft - barWidth - border - 4);
+            int textHeight = Math.Max(10, Height - textTop * 2);
+            _rich.Bounds = new Rectangle(textLeft, textTop, textWidth, textHeight);
+            _bar.Bounds = new Rectangle(Math.Max(0, Width - barWidth - border), border, barWidth,
+                Math.Max(1, Height - border * 2));
+        }
+        finally
+        {
+            _inLayout = false;
+        }
+    }
+
+    private void ScrollToLine(int line)
+    {
+        EnsureHandle();
+        int target = Math.Clamp(line, 0, MaxTop);
+        int current = (int)SendMessage(_rich.Handle, EmGetFirstVisibleLine, IntPtr.Zero, IntPtr.Zero);
+        int delta = target - current;
+        if (delta != 0)
+        {
+            SendMessage(_rich.Handle, EmLineScroll, IntPtr.Zero, new IntPtr(delta));
+        }
+        _bar.SetMetrics(LineCount, VisibleLines, target);
+    }
+
+    private void SyncFromText()
+    {
+        if (IsDisposed || _rich.IsDisposed || !_rich.IsHandleCreated)
+        {
+            return;
+        }
+        int top = (int)SendMessage(_rich.Handle, EmGetFirstVisibleLine, IntPtr.Zero, IntPtr.Zero);
+        _bar.SetMetrics(LineCount, VisibleLines, top);
+    }
+
+    private void OnWheel(object? sender, MouseEventArgs e)
+    {
+        if (e is HandledMouseEventArgs handled)
+        {
+            handled.Handled = true;
+        }
+        int lines = Math.Max(1, VisibleLines / 3);
+        EnsureHandle();
+        int current = (int)SendMessage(_rich.Handle, EmGetFirstVisibleLine, IntPtr.Zero, IntPtr.Zero);
+        ScrollToLine(current - Math.Sign(e.Delta) * lines);
+    }
+
+    public void ScrollToTop()
+    {
+        UpdateLayout();
+        ScrollToLine(0);
+    }
+
+    public void ScrollToEnd()
+    {
+        UpdateLayout();
+        EnsureHandle();
+        ScrollToLine(MaxTop);
+    }
+
+    /// <summary>Заполняет журнал историей с раскраской по уровню каждой строки.</summary>
+    public void SetEntries(IEnumerable<LogEntry> entries)
+    {
+        _rich.SuspendLayout();
+        try
+        {
+            _rich.Clear();
+            bool first = true;
+            foreach (var entry in entries)
+            {
+                AppendColored(entry, first);
+                first = false;
+            }
+        }
+        finally
+        {
+            _rich.ResumeLayout();
+        }
+        _rich.SelectionStart = 0;
+        ScrollToEnd();
+    }
+
+    /// <summary>Добавляет строку журнала заданного уровня и прокручивает к ней.</summary>
+    public void Append(LogEntry entry)
+    {
+        AppendColored(entry, _rich.TextLength == 0);
+        ScrollToEnd();
+    }
+
+    /// <summary>Дописывает цветную строку в конец RichTextBox.</summary>
+    private void AppendColored(LogEntry entry, bool first)
+    {
+        _rich.SelectionStart = _rich.TextLength;
+        _rich.SelectionLength = 0;
+        _rich.SelectionColor = ColorFor(entry.Level);
+        _rich.AppendText((first ? "" : Environment.NewLine) + entry.Text);
+        _rich.SelectionColor = Theme.Text;
+    }
+}

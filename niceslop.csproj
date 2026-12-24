@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>NiceSlop</AssemblyName>
+    <RootNamespace>NiceSlop</RootNamespace>
+    <ApplicationIcon>resources\icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationVisualStyles>true</ApplicationVisualStyles>
+    <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
+    <ApplicationDefaultFont>Segoe UI, 9pt</ApplicationDefaultFont>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <InformationalVersion>1.0.0</InformationalVersion>
+    <Product>NiceSlop: map manager</Product>
+    <Company>laska magic</Company>
+    <Copyright>Copyright (c) 2026 laska magic</Copyright>
+    <Description>NiceSlop: map manager - менеджер карт для CS2</Description>
+    <NeutralLanguage>ru-RU</NeutralLanguage>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <PublishSingleFile Condition="'$(Configuration)' == 'Release'">true</PublishSingleFile>
+    <SelfContained Condition="'$(Configuration)' == 'Release'">true</SelfContained>
+    <RuntimeIdentifier Condition="'$(Configuration)' == 'Release'">win-x64</RuntimeIdentifier>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="resources\locales.json" LogicalName="NiceSlop.locales.json" />
+    <EmbeddedResource Include="resources\icon.png" LogicalName="NiceSlop.icon.png" />
+    <EmbeddedResource Include="resources\icon.ico" LogicalName="NiceSlop.icon.ico" />
+    <EmbeddedResource Include="resources\readme.md" LogicalName="NiceSlop.readme.md" />
+    <EmbeddedResource Include="resources\credits.md" LogicalName="NiceSlop.credits.md" />
+    <EmbeddedResource Include="resources\license" LogicalName="NiceSlop.license" />
+  </ItemGroup>
+
+</Project>
