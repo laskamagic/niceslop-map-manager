@@ -55,6 +55,6 @@ Get-FileHash .\NiceSlop.exe -Algorithm SHA256
 
 NiceSlop: map manager распространяется по лицензии **MIT**.
 
-SteamCMD - отдельная программа Valve, загружается отдельно с официальных серверов Valve и не покрывается лицензией NiceSlop: map manager.
+SteamCMD - отдельная программа Valve, при первом использовании загружается с официальных серверов Valve и не покрывается лицензией NiceSlop: map manager.
 
 Карты и их превью принадлежат авторам из Steam Workshop.
