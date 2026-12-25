@@ -45,12 +45,6 @@ dotnet publish NiceSlop\NiceSlop.csproj -c Release -r win-x64 --self-contained t
 SHA-256: 8C4FB321DE49E14DEEA9F5BF8F846E0087FE3EBD32229319233B5D995A5D813D
 ```
 
-Проверить скачанный файл в терминале/PowerShell:
-
-```powershell
-Get-FileHash .\NiceSlop.exe -Algorithm SHA256
-```
-
 ## Лицензия
 
 NiceSlop: map manager распространяется по лицензии **MIT**.
