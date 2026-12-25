@@ -42,7 +42,7 @@ dotnet publish NiceSlop\NiceSlop.csproj -c Release -r win-x64 --self-contained t
 файл `NiceSlop.exe` для Windows x64, размер 49 487 431 байт:
 
 ```text
-SHA-256: 8C4FB321DE49E14DEEA9F5BF8F846E0087FE3EBD32229319233B5D995A5D813D
+SHA-256: 6769B8E3EB47267DF401DEEB31DD72A1F04484DA8336A76C76B89C62C51D2E76
 ```
 
 ## Лицензия
