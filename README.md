@@ -26,20 +26,20 @@
 Нужны Windows 10/11 x64 и .NET SDK 10.
 
 ```powershell
-dotnet run --project NiceSlop
+dotnet run --project NiceSlop\niceslop.csproj
 ```
 
 Сборка одного exe:
 
 ```powershell
-dotnet publish NiceSlop\NiceSlop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o dist
+dotnet publish NiceSlop\niceslop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
 ```
 
 Готовый файл - `dist\NiceSlop.exe`. Он не требует установленного .NET.
 
 ## Контрольная сумма
 
-файл `NiceSlop.exe` для Windows x64, размер 49 487 431 байт:
+файл `NiceSlop.exe` для Windows x64, размер 78 440 624 байта:
 
 ```text
 SHA-256: 6769B8E3EB47267DF401DEEB31DD72A1F04484DA8336A76C76B89C62C51D2E76
