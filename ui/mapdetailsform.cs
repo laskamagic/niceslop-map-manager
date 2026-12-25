@@ -4,7 +4,7 @@ using CoreLib = NiceSlop.Core.Core;
 namespace NiceSlop.UI;
 
 /// <summary>
-/// Отдельное окно «Карта - ...»: крупная обложка, все имена внутри VPK,
+/// Отдельное окно "Карта - ...": крупная обложка, все имена внутри VPK,
 /// сведения об источнике и датах, кнопки действий. Окно не модальное и
 /// обновляется, когда главное окно сообщает об изменении данных карты.
 /// </summary>
@@ -14,6 +14,9 @@ public sealed class MapDetailsForm : Form
     private readonly string _pid;
     private readonly FlowLayoutPanel _body;
     private readonly DarkScrollPanel _host;
+    private readonly MapMediaView _mediaView;
+    private int _contentWidth = 600;
+    private bool _building;
     internal string Pid => _pid;
     public int ShownRevision { get; private set; } = -1;
     public string ShownLanguage { get; private set; } = "";
@@ -27,7 +30,7 @@ public sealed class MapDetailsForm : Form
         ForeColor = Theme.Text;
         Font = Theme.Body;
         AutoScaleMode = AutoScaleMode.Dpi;
-        MinimumSize = new Size(600, 360);
+        MinimumSize = new Size(600, 520);
         StartPosition = FormStartPosition.CenterParent;
         Icon = main.AppIcon;
         Theme.EnableDarkTitleBar(this);
@@ -44,12 +47,33 @@ public sealed class MapDetailsForm : Form
         };
         _host = new DarkScrollPanel(_body) { Dock = DockStyle.Fill, BackColor = Theme.Bg };
         Controls.Add(_host);
+        // Галерея живёт всё время открытия окна: смена языка и избранного не
+        // должна заново декодировать VPK или сбрасывать выбранный кадр.
+        _mediaView = new MapMediaView(main);
+        // При изменении ширины окна (в том числе в узком окне) подписи пересобираются под новую ширину.
+        _host.Resize += (_, _) => HandleHostResize();
+        _mediaView.ContentChanged += () =>
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+            if (Visible && !_main.HasSavedWindow("map"))
+            {
+                FitHeight();
+            }
+            else
+            {
+                _host.RefreshLayout();
+            }
+        };
 
         Build();
         // При первом открытии подгоняем высоту под содержимое; если пользователь
         // уже менял размер этого окна, сохраняем выбранный им размер.
         Shown += (_, _) =>
         {
+            HandleHostResize();
             if (!_main.HasSavedWindow("map"))
             {
                 FitHeight();
@@ -62,9 +86,11 @@ public sealed class MapDetailsForm : Form
     private static Label MakeLabel(string text, Font font, Color color, int width,
         bool sub = false, Color? back = null)
     {
+        // Длинные пути без пробелов переносятся посимвольно, чтобы строка была видна целиком.
+        string wrapped = TextWrap.WrapForWidth(text, font, width);
         var label = new Label
         {
-            Text = text,
+            Text = wrapped,
             AutoSize = false,
             Width = width,
             ForeColor = color,
@@ -73,12 +99,15 @@ public sealed class MapDetailsForm : Form
             UseMnemonic = false,
             Margin = new Padding(0, 2, 0, 2),
         };
-        var measured = TextRenderer.MeasureText(text.Length == 0 ? " " : text, font,
+        var measured = TextRenderer.MeasureText(wrapped.Length == 0 ? " " : wrapped, font,
             new Size(width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding |
                                           TextFormatFlags.TextBoxControl);
         label.Height = Math.Max(font.Height + 2, measured.Height + 4);
         return label;
     }
+
+    /// <summary>Продвигает общее слайдшоу: обложка, кадры и радар сменяют друг друга автоматически.</summary>
+    public void AdvanceMediaShow() => _mediaView.AdvanceSlideshow();
 
     /// <summary>Перечитывает данные карты из главного окна и перестраивает содержимое.</summary>
     public void RefreshFromMain()
@@ -107,6 +136,31 @@ public sealed class MapDetailsForm : Form
         }
     }
 
+    // Доступная ширина содержимого = ширина области прокрутки минус боковые отступы 20+20.
+    private int CurrentContentWidth()
+    {
+        return Math.Max(260, _host.ViewportWidth - _body.Padding.Horizontal);
+    }
+
+    // Пересобирает окно под новую ширину, сохраняя позицию прокрутки.
+    private void HandleHostResize()
+    {
+        if (IsDisposed || _building || !IsHandleCreated)
+        {
+            return;
+        }
+        int desired = CurrentContentWidth();
+        if (Math.Abs(desired - _contentWidth) < 2)
+        {
+            return;
+        }
+        int scroll = _host.ScrollPosition;
+        _contentWidth = desired;
+        Build();
+        _host.RefreshLayout();
+        _host.ScrollPosition = scroll;
+    }
+
     /// <summary>Подгоняет высоту окна под содержимое, но не выше рабочего стола.</summary>
     private void FitHeight()
     {
@@ -116,9 +170,11 @@ public sealed class MapDetailsForm : Form
         }
         _body.PerformLayout();
         _host.RefreshLayout();
-        int total = Math.Max(_body.Height, _body.PreferredSize.Height);
+        // Считаем фактическую сумму высот строк, а не устаревший AutoSize-размер,
+        // иначе после асинхронной загрузки галереи окно вырастает с лишним запасом.
+        int total = DarkScrollPanel.MeasureContentHeight(_body);
         int maxHeight = Math.Max(360, Screen.FromControl(this).WorkingArea.Height - 90);
-        int target = Math.Clamp(total + 6, 360, maxHeight);
+        int target = Math.Clamp(total + 2, 520, maxHeight);
         if (ClientSize.Height != target)
         {
             ClientSize = new Size(ClientSize.Width, target);
@@ -132,11 +188,28 @@ public sealed class MapDetailsForm : Form
 
     private void Build()
     {
+        _building = true;
+        try
+        {
+            BuildCore();
+        }
+        finally
+        {
+            _building = false;
+        }
+        _host.RefreshLayout();
+    }
+
+    private void BuildCore()
+    {
         _body.SuspendLayout();
         foreach (Control control in _body.Controls.Cast<Control>().ToList())
         {
             _body.Controls.Remove(control);
-            control.Dispose();
+            if (!ReferenceEquals(control, _mediaView))
+            {
+                control.Dispose();
+            }
         }
         if (!_main.Maps.TryGetValue(_pid, out var map))
         {
@@ -144,7 +217,7 @@ public sealed class MapDetailsForm : Form
             _host.RefreshLayout();
             return;
         }
-        const int width = 600;
+        int width = _contentWidth;
         void Add(Control control, int top = 0, int bottom = 0)
         {
             control.Width = width;
@@ -155,22 +228,20 @@ public sealed class MapDetailsForm : Form
         string pid = map.Id;
         Text = _main.Tr("details_title", ("title", _main.MapDisplayTitle(pid)));
 
-        var preview = new PictureBox
-        {
-            Height = 338,
-            BackColor = Theme.Field,
-            SizeMode = PictureBoxSizeMode.StretchImage,
-            Image = _main.GetThumbnail(pid, 600, 338),
-            Margin = new Padding(0),
-        };
-        Add(preview, 0, 8);
+        // Вместо одной обложки Steam показываем галерею: у установленной карты
+        // в неё добавляются официальные кадры и радар, упакованные в VPK.
+        _mediaView.Width = width;
+        _mediaView.Margin = new Padding(0, 0, 0, 8);
+        _body.Controls.Add(_mediaView);
+        string folder = _main.EmbeddedMediaSource(map);
+        _mediaView.Bind(pid, map.Installed && folder.Length > 0, folder, map.VpkSize, map.LocalTs ?? 0, _main.SelectedMapName(pid));
 
         string state = CoreLib.StatusOf(map, _main.Cfg.SizeMatchPercent, _main.Cfg.SizeMatchMinBytes);
-        string modeKey = map.Mode is "ZE" or "ZM" or "MG" ? map.Mode : "OTHER";
+        string modeKey = CoreLib.IsMode(map.Mode) ? map.Mode : "OTHER";
         var chips = new Panel { Height = 26, BackColor = Theme.Bg, Margin = new Padding(0) };
         var modeBadge = new Label
         {
-            Text = modeKey == "OTHER" ? _main.ModeText("OTHER") : modeKey,
+            Text = _main.ModeText(modeKey),
             AutoSize = true,
             BackColor = Theme.ModeColor(modeKey),
             ForeColor = Theme.Ink,
@@ -217,10 +288,12 @@ public sealed class MapDetailsForm : Form
             Location = new Point(width - 180, 1),
             UseMnemonic = false,
         };
+        // ID показываем только у настоящих addon-карт: Workshop и CS2 из папки игры.
+        idLabel.Visible = _main.ShowMapId(map);
         chips.Controls.Add(idLabel);
         Add(chips, 4, 2);
 
-        Add(MakeLabel(string.IsNullOrEmpty(map.Title) ? $"ID {pid}" : map.Title, Theme.Heading, Theme.Text,
+        Add(MakeLabel(_main.MapTitleOf(map), Theme.Heading, Theme.Text,
             width), 6, 2);
 
         string selectedName = _main.SelectedMapName(pid);
@@ -256,14 +329,25 @@ public sealed class MapDetailsForm : Form
             }
         }
 
-        Add(MakeLabel($"{_main.Tr("author")}: {(string.IsNullOrEmpty(map.Author) ? "…" : map.Author)}",
-            Theme.Body, Theme.Sub, width), 6, 1);
+        if (!map.InfoBacked || !string.IsNullOrEmpty(map.Author))
+        {
+            Add(MakeLabel($"{_main.Tr("author")}: {(string.IsNullOrEmpty(map.Author) ? "…" : map.Author)}",
+                Theme.Body, Theme.Sub, width), 6, 1);
+        }
         var coauthors = map.Coauthors.Where(name => !string.IsNullOrWhiteSpace(name)).ToList();
         if (coauthors.Count > 0)
         {
             Add(MakeLabel($"{_main.Tr("coauthors")}: {string.Join(", ", coauthors)}", Theme.Body, Theme.Text, width), 0, 1);
         }
-        Add(MakeLabel($"{_main.Tr("download_source")}: {_main.DownloadSourceText(map)}", Theme.Body, Theme.Text, width), 0, 3);
+        if (!map.InfoBacked)
+        {
+            Add(MakeLabel($"{_main.Tr("download_source")}: {_main.DownloadSourceText(map)}", Theme.Body, Theme.Text, width), 0, 3);
+        }
+        string gameLabel = MapGames.Label(map.Game);
+        if (map.Installed && gameLabel.Length > 0)
+        {
+            Add(MakeLabel($"{_main.Tr("game")}: {gameLabel}", Theme.Body, Theme.Text, width), 0, 1);
+        }
         foreach (var line in _main.DetailDataLines(map, includeAdded: true))
         {
             Add(MakeLabel(line, Theme.Body, Theme.Sub, width), 0, 1);
@@ -300,7 +384,17 @@ public sealed class MapDetailsForm : Form
         };
         download.Click += (_, _) => _main.QueueOne(pid);
         var refresh = new FlatButton(_main.Tr("refresh_one_meta")) { Margin = new Padding(0, 0, 6, 4) };
-        refresh.Click += (_, _) => _main.RefreshMapMeta(pid);
+        refresh.Click += (_, _) =>
+        {
+            if (map.InfoBacked)
+            {
+                _main.ScanGameMaps();
+            }
+            else
+            {
+                _main.RefreshMapMeta(pid);
+            }
+        };
         var favorite = new FlatButton(_main.Tr(map.Favorite ? "favorite_remove" : "favorite_add"))
         {
             Margin = new Padding(0, 0, 6, 4),
@@ -331,13 +425,13 @@ public sealed class MapDetailsForm : Form
             _main.ShowMapGroupsFor(pid);
             RefreshFromMain();
         };
-        var workshop = new FlatButton(_main.Tr("workshop")) { Margin = new Padding(0, 0, 6, 4) };
+        var workshop = new FlatButton(_main.Tr("workshop")) { Enabled = pid.All(char.IsDigit), Margin = new Padding(0, 0, 6, 4) };
         workshop.Click += (_, _) => _main.OpenWorkshop(pid);
         var open = new FlatButton(_main.Tr("open_folder")) { Enabled = map.Installed, Margin = new Padding(0, 0, 6, 4) };
         open.Click += (_, _) => _main.OpenFolder(pid);
         var delete = new FlatButton(_main.Tr("delete"), FlatButtonKind.Danger)
         {
-            Enabled = map.Installed,
+            Enabled = map.Installed && !map.Builtin,
             Margin = new Padding(0, 0, 6, 4),
         };
         delete.Click += (_, _) => _main.DeleteOne(pid);
@@ -352,6 +446,5 @@ public sealed class MapDetailsForm : Form
         }
         CancelButton = close;
         _body.ResumeLayout(true);
-        _host.RefreshLayout();
     }
 }

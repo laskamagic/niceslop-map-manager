@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -9,9 +10,9 @@ using System.Text.RegularExpressions;
 namespace NiceSlop.Core;
 
 /// <summary>
-/// Фабрика HTTP-клиентов приложения. Все запросы идут с User-Agent "NiceSlop: map manager/v1.0"
+/// Фабрика HTTP-клиентов приложения. Все запросы идут с User-Agent "NiceSlop: map manager/v1.1.3"
 /// и заголовком Accept-Language; общий клиент можно использовать из любых потоков,
-/// но нельзя освобождать (dispose) — он живёт до конца процесса.
+/// но нельзя освобождать (dispose) - он живёт до конца процесса.
 /// </summary>
 public static class Networking
 {
@@ -39,7 +40,7 @@ public static class Networking
 }
 
 /// <summary>
-/// Превышение лимита запросов Steam. Seconds — сколько секунд длится пауза, назначенная
+/// Превышение лимита запросов Steam. Seconds - сколько секунд длится пауза, назначенная
 /// SteamGate.Trip(); Message имеет вид "RATELIMIT:&lt;seconds&gt;" (как в старом коде).
 /// </summary>
 public sealed class RateLimitError : Exception
@@ -54,7 +55,7 @@ public sealed class RateLimitError : Exception
 }
 
 /// <summary>
-/// Ошибка чтения публичной коллекции Steam. Message — короткий код: invalid_link, empty,
+/// Ошибка чтения публичной коллекции Steam. Message - короткий код: invalid_link, empty,
 /// network, api, unavailable (или no_cs2 при пустом результате разбора в UI).
 /// </summary>
 public sealed class CollectionError : Exception
@@ -73,12 +74,12 @@ public static class SteamRef
 
     /// <summary>
     /// Возвращает числовой ID коллекции. Принимает просто цифры или ссылку на steamcommunity.com
-    /// (в т.ч. без схемы). Всё остальное — CollectionError("invalid_link").
+    /// (в т.ч. без схемы). Всё остальное - CollectionError("invalid_link").
     /// </summary>
     public static string ParseCollectionRef(string? value)
     {
         var text = value?.Trim() ?? "";
-        // 1. Просто число — это уже ID.
+        // 1. Просто число - это уже ID.
         if (DigitsRegex.IsMatch(text))
         {
             return text;
@@ -132,7 +133,7 @@ public static class SteamRef
 }
 
 /// <summary>
-/// Общий «шлюз вежливости» для запросов к Steam: отдельные интервалы для страниц сообщества,
+/// Общий "шлюз вежливости" для запросов к Steam: отдельные интервалы для страниц сообщества,
 /// официального API и картинок, плюс экспоненциальная пауза при лимите (300, 600, 1200 секунд).
 /// Запросы одного вида выполняются по очереди; пауза после лимита останавливает все виды.
 /// </summary>
@@ -257,7 +258,7 @@ public sealed class SteamGate
         {
             _turn.Release();
         }
-        // Небольшой разброс 50–300 мс, чтобы запросы не выстраивались в одну и ту же миллисекунду.
+        // Небольшой разброс 50-300 мс, чтобы запросы не выстраивались в одну и ту же миллисекунду.
         Thread.Sleep(Random.Shared.Next(50, 301));
     }
 
@@ -294,12 +295,12 @@ public sealed class SteamGate
         {
             _turn.Release();
         }
-        // Джиттер после освобождения очереди (как в старом коде — вне замка).
+        // Джиттер после освобождения очереди (как в старом коде - вне замка).
         await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(50, 301)), cancellationToken).ConfigureAwait(false);
     }
 }
 
-/// <summary>Пара «SteamID — ник», найденная на странице карты (результат SteamAPI.PeopleAsync).</summary>
+/// <summary>Пара "SteamID - ник", найденная на странице карты (результат SteamAPI.PeopleAsync).</summary>
 public sealed class SteamPerson
 {
     // SteamID64 (7656119...) либо пустая строка, если его не удалось определить.
@@ -366,7 +367,7 @@ public sealed class SteamDetail
         return detail;
     }
 
-    /// <summary>Строковое значение свойства JSON-объекта; числа переводятся в текст, отсутствие — "".</summary>
+    /// <summary>Строковое значение свойства JSON-объекта; числа переводятся в текст, отсутствие - "".</summary>
     public static string Text(JsonElement item, string name)
     {
         if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(name, out var node))
@@ -460,7 +461,7 @@ public sealed class SteamDetail
         {
             if (tag.ValueKind == JsonValueKind.Object)
             {
-                // Отсутствующий tag даёт пустую строку — join сохраняет пробел, как в старом коде.
+                // Отсутствующий tag даёт пустую строку - join сохраняет пробел, как в старом коде.
                 parts.Add(Text(tag, "tag"));
             }
         }
@@ -525,7 +526,7 @@ public sealed class SteamAPI
     /// <summary>
     /// Запрашивает сведения о картах порциями по 50 через GetPublishedFileDetails. Возвращает
     /// словарь {publishedfileid: клон JSON-объекта элемента}. При лимите бросает RateLimitError
-    /// (после Gate.Trip()), при HTTP-ошибке — HttpRequestException, при битом JSON — JsonException.
+    /// (после Gate.Trip()), при HTTP-ошибке - HttpRequestException, при битом JSON - JsonException.
     /// </summary>
     public async Task<Dictionary<string, JsonElement>> DetailsAsync(IEnumerable<string> ids, CancellationToken cancellationToken = default)
     {
@@ -565,7 +566,7 @@ public sealed class SteamAPI
                 throw new RateLimitError(_gate.Trip());
             }
             response.EnsureSuccessStatusCode();
-            // Разбираем ответ; publishedfileid может быть и числом, и строкой — приводим к строке.
+            // Разбираем ответ; publishedfileid может быть и числом, и строкой - приводим к строке.
             using var document = JsonDocument.Parse(body);
             if (document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("response", out var payload)
@@ -585,7 +586,7 @@ public sealed class SteamAPI
                 }
             }
         }
-        // Все порции прошли без лимита — сбрасываем шаг паузы.
+        // Все порции прошли без лимита - сбрасываем шаг паузы.
         _gate.Ok();
         return result;
     }
@@ -613,7 +614,7 @@ public sealed class SteamAPI
             throw new RateLimitError(_gate.Trip());
         }
         response.EnsureSuccessStatusCode();
-        // Ответ получен — сбрасываем шаг паузы (как в старом коде до разбора JSON).
+        // Ответ получен - сбрасываем шаг паузы (как в старом коде до разбора JSON).
         _gate.Ok();
         try
         {
@@ -629,7 +630,7 @@ public sealed class SteamAPI
                 throw new CollectionError("api");
             }
             var detail = details[0];
-            // result == 1 — коллекция доступна; иное значение означает «недоступна/удалена».
+            // result == 1 - коллекция доступна; иное значение означает "недоступна/удалена".
             var result = SteamDetail.Long(detail, "result", 0);
             if (result != 1)
             {
@@ -689,7 +690,7 @@ public sealed class SteamAPI
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Отмена вызывающего кода — не сетевая ошибка, пробрасываем.
+            // Отмена вызывающего кода - не сетевая ошибка, пробрасываем.
             throw;
         }
         catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException)
@@ -706,7 +707,7 @@ public sealed class SteamAPI
     /// Извлекает пары (SteamID, ник) со страницы карты: блоки data-miniprofile, ссылки на
     /// профили и friendBlockContent. Комментарии отрезаются. Сетевая ошибка/таймаут -> пустой
     /// список; RateLimitError и отмена пробрасываются. Дубликаты по SteamID (или нижнему
-    /// регистру ника) отбрасываются, порядок — как на странице.
+    /// регистру ника) отбрасываются, порядок - как на странице.
     /// </summary>
     public async Task<List<SteamPerson>> PeopleAsync(string pid, CancellationToken cancellationToken = default)
     {
@@ -796,7 +797,7 @@ public sealed class SteamAPI
         }
         catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException)
         {
-            // Страница недоступна — авторов не получили, но это не фатально.
+            // Страница недоступна - авторов не получили, но это не фатально.
             return found;
         }
     }
@@ -821,7 +822,7 @@ public sealed class YandexItem
 
 /// <summary>
 /// Клиент публичного API Яндекс.Диска: чтение содержимого папки и получение ссылки на скачивание.
-/// Рекурсии здесь нет — её выполняет UI (в старой версии глубина обхода была меньше двух).
+/// Рекурсии здесь нет - её выполняет UI (в старой версии глубина обхода была меньше двух).
 /// </summary>
 public sealed class Yandex
 {
@@ -844,9 +845,9 @@ public sealed class Yandex
     }
 
     /// <summary>
-    /// GET с ретраями: 4 попытки. Сетевые ошибки/таймауты ждут 1, 2, 3 c; HTTP 429/500/502/503/504 —
-    /// 1.5, 3, 4.5 c. 403/404 — сразу понятная ошибка о приватности; прочие HTTP — HttpRequestException.
-    /// Исчерпание попыток — InvalidOperationException("Yandex.Disk unavailable (...)").
+    /// GET с ретраями: 4 попытки. Сетевые ошибки/таймауты ждут 1, 2, 3 c; HTTP 429/500/502/503/504 -
+    /// 1.5, 3, 4.5 c. 403/404 - сразу понятная ошибка о приватности; прочие HTTP - HttpRequestException.
+    /// Исчерпание попыток - InvalidOperationException("Yandex.Disk unavailable (...)").
     /// </summary>
     private async Task<JsonNode?> GetAsync(string endpoint, IReadOnlyList<(string Key, string Value)> parameters, CancellationToken cancellationToken)
     {
@@ -862,14 +863,14 @@ public sealed class Yandex
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
                 using var response = await _session.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                 var status = (int)response.StatusCode;
-                // Временные ошибки сервера и лимит — повторяем с нарастающей паузой.
+                // Временные ошибки сервера и лимит - повторяем с нарастающей паузой.
                 if (status is 429 or 500 or 502 or 503 or 504)
                 {
                     last = $"HTTP {status}";
                     await Task.Delay(TimeSpan.FromSeconds(1.5 * (attempt + 1)), cancellationToken).ConfigureAwait(false);
                     continue;
                 }
-                // 403/404 означают, что ссылка не публична или это не папка — повторять бессмысленно.
+                // 403/404 означают, что ссылка не публична или это не папка - повторять бессмысленно.
                 if (status is 403 or 404)
                 {
                     throw new InvalidOperationException(
@@ -881,7 +882,7 @@ public sealed class Yandex
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                // Отмена вызывающего кода — не ретраим.
+                // Отмена вызывающего кода - не ретраим.
                 throw;
             }
             catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException)
@@ -964,7 +965,7 @@ public sealed class Yandex
                 }
             }
             offset += count;
-            // Условие остановки: пустая страница либо offset >= total (при отсутствии total — число уже собранных).
+            // Условие остановки: пустая страница либо offset >= total (при отсутствии total - число уже собранных).
             if (count == 0)
             {
                 break;
@@ -1029,7 +1030,7 @@ public static class Network
     /// Пропущенные элементы попадают в Skipped с кодом missing (нет сведений), unavailable (result != 1)
     /// или not_cs2 (другое приложение). Записи пригодны для карточек и скачивания через SteamCMD.
     /// Ошибки: CollectionError("invalid_link"|"empty"|"network"|"api"|"unavailable"), RateLimitError.
-    /// detailsUrl/collectionUrl — необязательные адреса Steam API для тестов (по умолчанию официальные).
+    /// detailsUrl/collectionUrl - необязательные адреса Steam API для тестов (по умолчанию официальные).
     /// </summary>
     public static async Task<SteamCollectionResult> FetchSteamCollectionAsync(HttpClient session, SteamGate gate, string? value, CancellationToken cancellationToken = default,
         string? detailsUrl = null, string? collectionUrl = null)
@@ -1077,7 +1078,7 @@ public static class Network
         }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException or OverflowException or KeyNotFoundException)
         {
-            // Неожиданная структура ответа API — код "api" (как в старом коде).
+            // Неожиданная структура ответа API - код "api" (как в старом коде).
             throw new CollectionError("api");
         }
 
@@ -1086,20 +1087,20 @@ public static class Network
         var now = NowSeconds();
         foreach (var pid in ids)
         {
-            // 1. Нет сведений по карте — missing.
+            // 1. Нет сведений по карте - missing.
             if (!details.TryGetValue(pid, out var detail) || detail.ValueKind != JsonValueKind.Object)
             {
                 skipped.Add(new SteamSkipped { Pid = pid, Code = "missing", Detail = "no details" });
                 continue;
             }
-            // 2. result != 1 — карта удалена/недоступна.
+            // 2. result != 1 - карта удалена/недоступна.
             var result = SteamDetail.Long(detail, "result", 0);
             if (result != 1)
             {
                 skipped.Add(new SteamSkipped { Pid = pid, Code = "unavailable", Detail = result.ToString(CultureInfo.InvariantCulture) });
                 continue;
             }
-            // 3. consumer_app_id должен быть 730 (CS2); отсутствие/нечисло трактуем как «не CS2».
+            // 3. consumer_app_id должен быть 730 (CS2); отсутствие/нечисло трактуем как "не CS2".
             int? app = null;
             string appRawText = "-";
             if (detail.TryGetProperty("consumer_app_id", out var appNode) && appNode.ValueKind != JsonValueKind.Null)
@@ -1158,7 +1159,7 @@ public static class Network
         return new SteamCollectionResult { CollectionId = cid, Entries = entries, Skipped = skipped };
     }
 
-    /// <summary>Декодирует тело каталога: UTF-8 (с BOM или без), при неудаче — charset из Content-Type, затем UTF-8 с заменой.</summary>
+    /// <summary>Декодирует тело каталога: UTF-8 (с BOM или без), при неудаче - charset из Content-Type, затем UTF-8 с заменой.</summary>
     private static string DecodeCatalog(byte[] bytes, string? charset)
     {
         // BOM UTF-8 (EF BB BF) отбрасываем перед строгим декодированием.
@@ -1179,7 +1180,7 @@ public static class Network
                 }
                 catch (Exception)
                 {
-                    // Неизвестная/неподдерживаемая кодировка — используем UTF-8 с заменой.
+                    // Неизвестная/неподдерживаемая кодировка - используем UTF-8 с заменой.
                 }
             }
             return Encoding.UTF8.GetString(bytes);
@@ -1201,7 +1202,7 @@ public static class Network
         }
         if (!Uri.TryCreate(link, UriKind.Absolute, out var linkUri))
         {
-            // Похоже на попытку указать кривую ссылку: различаем «не URL» и «не http(s)».
+            // Похоже на попытку указать кривую ссылку: различаем "не URL" и "не http(s)".
             throw new CatalogError(link.Contains("://", StringComparison.Ordinal)
                 ? "invalid catalog link"
                 : "catalog link must start with https:// or http://");
@@ -1223,14 +1224,14 @@ public static class Network
                 request.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, text/html, */*");
                 using var response = await session.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                 var status = (int)response.StatusCode;
-                // Временные ошибки сервера и лимит — повторяем с паузой.
+                // Временные ошибки сервера и лимит - повторяем с паузой.
                 if (status is 429 or 500 or 502 or 503 or 504)
                 {
                     last = $"HTTP {status}";
                     await Task.Delay(TimeSpan.FromSeconds(1.5 * (attempt + 1)), cancellationToken).ConfigureAwait(false);
                     continue;
                 }
-                // Каталог закрыт/не найден — повторять нечего, сообщаем понятную причину.
+                // Каталог закрыт/не найден - повторять нечего, сообщаем понятную причину.
                 if (status is 401 or 403 or 404)
                 {
                     throw new CatalogError($"catalog is not public (HTTP {status})");
@@ -1255,13 +1256,13 @@ public static class Network
                 }
                 var charset = response.Content.Headers.ContentType?.CharSet;
                 var text = DecodeCatalog(memory.ToArray(), charset);
-                // base_url — итоговый URL после редиректов (как response.url в requests).
+                // base_url - итоговый URL после редиректов (как response.url в requests).
                 var baseUrl = response.RequestMessage?.RequestUri?.ToString() ?? linkUri.AbsoluteUri;
                 return Catalog.ParseWebCatalog(text, baseUrl);
             }
             catch (CatalogError)
             {
-                // Ошибки формата/доступа не ретраим — они уже окончательные.
+                // Ошибки формата/доступа не ретраим - они уже окончательные.
                 throw;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

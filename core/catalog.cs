@@ -9,7 +9,7 @@ namespace NiceSlop.Core;
 
 /// <summary>
 /// Ошибка каталога: ссылка доступна, но её содержимое не годится (пусто, слишком большой файл,
-/// битый JSON, не найдено ни одной карты). Текст сообщения — код/пояснение, как в старом CatalogError.
+/// битый JSON, не найдено ни одной карты). Текст сообщения - код/пояснение, как в старом CatalogError.
 /// </summary>
 public sealed class CatalogError : Exception
 {
@@ -19,17 +19,20 @@ public sealed class CatalogError : Exception
 }
 
 /// <summary>
-/// Разбор публичных веб-каталогов карт (порт старого catalog.py). Каталог — обычный текстовый
+/// Разбор публичных веб-каталогов карт (порт старого catalog.py). Каталог - обычный текстовый
 /// файл на статическом хостинге; поддерживаются JSON, простой текст и HTML со ссылками на zip.
 /// Никакого входа в Steam и специфичных для сайта клиентов не требуется.
 /// </summary>
 public static class Catalog
 {
-    // Максимальный допустимый размер каталога — 8 МБ (в байтах UTF-8).
+    // Максимальный допустимый размер каталога - 8 МБ (в байтах UTF-8).
     public const long MaxCatalogBytes = 8L * 1024 * 1024;
 
     // ID карты Workshop: не менее шести цифр.
     private static readonly Regex IdRegex = new(@"\A\d{6,}\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    // ID карты Source 1 в личном веб-каталоге: имя BSP без расширения.
+    private static readonly Regex GameIdRegex = new(@"\A[A-Za-z0-9_.-]{3,80}\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // Имя zip-файла, начинающееся с ID карты: "3070290043_ze_map.zip" -> ID 3070290043.
     private static readonly Regex ZipRegex = new(@"\A(\d{6,}).*\.zip\z",
@@ -142,7 +145,7 @@ public static class Catalog
         return null;
     }
 
-    /// <summary>Проверка «истинности» значения по правилам Python: null/0/""/false/пустые коллекции — ложь.</summary>
+    /// <summary>Проверка "истинности" значения по правилам Python: null/0/""/false/пустые коллекции - ложь.</summary>
     private static bool Truthy(JsonNode? node)
     {
         if (node is null)
@@ -170,7 +173,7 @@ public static class Catalog
         };
     }
 
-    /// <summary>Берёт первое «истинное» значение из перечисленных полей JSON-объекта (аналог a or b or c).</summary>
+    /// <summary>Берёт первое "истинное" значение из перечисленных полей JSON-объекта (аналог a or b or c).</summary>
     private static JsonNode? FirstTruthy(JsonObject obj, params string[] names)
     {
         foreach (var name in names)
@@ -296,7 +299,7 @@ public static class Catalog
         }
         catch (Exception)
         {
-            // Некорректный URL/percent-encoding — используем запасное имя.
+            // Некорректный URL/percent-encoding - используем запасное имя.
         }
         return "download.zip";
     }
@@ -304,13 +307,28 @@ public static class Catalog
     /// <summary>Добавляет запись в результат: ID из 6+ цифр; при дубле побеждает более свежий modified.</summary>
     private static void Add(Dictionary<string, CloudEntry> output, string pid, CloudEntry entry)
     {
-        if (!IdRegex.IsMatch(pid))
+        var game = (entry.Game ?? "").Trim().ToLowerInvariant();
+        string key;
+        if (game is MapGames.Css or MapGames.Csgo)
+        {
+            if (!GameIdRegex.IsMatch(pid))
+            {
+                return;
+            }
+            entry.Game = game;
+            key = game + ":" + pid.ToLowerInvariant();
+        }
+        else if (IdRegex.IsMatch(pid))
+        {
+            key = pid;
+        }
+        else
         {
             return;
         }
-        if (!output.TryGetValue(pid, out var old) || (entry.Modified ?? 0) > (old.Modified ?? 0))
+        if (!output.TryGetValue(key, out var old) || (entry.Modified ?? 0) > (old.Modified ?? 0))
         {
-            output[pid] = entry;
+            output[key] = entry;
         }
     }
 
@@ -326,6 +344,11 @@ public static class Catalog
             return null;
         }
         raw ??= new JsonObject();
+        var game = PyStr(NodeToScalar(FirstTruthy(raw, "game"))).Trim().ToLowerInvariant();
+        if (game is not (MapGames.Css or MapGames.Csgo))
+        {
+            game = "";
+        }
         // Имя: name -> file -> имя из аргумента -> имя файла из URL; края обрезаются.
         var nameNode = FirstTruthy(raw, "name", "file");
         var fileName = PyStr(nameNode is null ? null : NodeToScalar(nameNode)).Trim();
@@ -340,6 +363,7 @@ public static class Catalog
         var entry = new CloudEntry
         {
             Source = "web",
+            Game = game.Length > 0 ? game : null,
             Path = "/" + PrettyName(absolute),
             Url = absolute,
             Name = fileName,
@@ -360,8 +384,9 @@ public static class Catalog
             }
             if (field == "mode")
             {
-                var mode = text.ToUpperInvariant();
-                if (mode is not ("ZE" or "ZM" or "MG" or "OTHER"))
+                // Каталог может прислать старые ключи KZ/BHOP/MG/COOP: приводим их к новым.
+                var mode = Core.NormalizeMode(text);
+                if (mode.Length == 0)
                 {
                     continue;
                 }
@@ -461,7 +486,7 @@ public static class Catalog
             JsonObject raw;
             if (item is JsonValue itemValue && itemValue.TryGetValue<string>(out var urlOnly))
             {
-                // Строка в массиве — просто ссылка без ID; ID попробуем взять из имени zip.
+                // Строка в массиве - просто ссылка без ID; ID попробуем взять из имени zip.
                 raw = new JsonObject { ["url"] = urlOnly };
             }
             else if (item is JsonObject itemObject)
@@ -486,12 +511,17 @@ public static class Catalog
                     }
                 }
             }
+            var rawGame = PyStr(NodeToScalar(FirstTruthy(raw, "game"))).Trim().ToLowerInvariant();
+            if (rawGame is MapGames.Css or MapGames.Csgo && pid.StartsWith(rawGame + ":", StringComparison.OrdinalIgnoreCase))
+            {
+                pid = pid[(rawGame.Length + 1)..];
+            }
             // URL ищем в url / download_url / href / link (первое непустое).
             var url = FirstTruthy(raw, "url", "download_url", "href", "link");
             object? urlValue = url is null ? "" : NodeToScalar(url) ?? "";
             if (pid.Length == 0)
             {
-                // ID не указан — пробуем имя (name) или имя файла из URL; шаблон "<id>...zip".
+                // ID не указан - пробуем имя (name) или имя файла из URL; шаблон "<id>...zip".
                 var nameNode = FirstTruthy(raw, "name");
                 var name = nameNode is null ? "" : PyStr(NodeToScalar(nameNode)).Trim();
                 if (name.Length == 0)
@@ -511,7 +541,7 @@ public static class Catalog
     }
 
     /// <summary>
-    /// Собирает элемент {"id": key, ...value} для словарных форматов: если value — объект,
+    /// Собирает элемент {"id": key, ...value} для словарных форматов: если value - объект,
     /// его поля перекрывают id (как { "id": key, **value } в Python); иначе value становится url.
     /// </summary>
     private static JsonNode MergeIdInto(string key, JsonNode? value)
@@ -677,12 +707,12 @@ public static class Catalog
         }
         else if (AnchorRegex.IsMatch(content))
         {
-            // Есть тег <a ... href=...> — разбираем как HTML-страницу.
+            // Есть тег <a ... href=...> - разбираем как HTML-страницу.
             entries = HrefEntries(content, baseUrl);
         }
         else
         {
-            // Всё остальное — построчный текстовый каталог.
+            // Всё остальное - построчный текстовый каталог.
             entries = TextEntries(content, baseUrl);
         }
         if (entries.Count == 0)

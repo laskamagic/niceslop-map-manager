@@ -41,17 +41,13 @@ internal sealed class DarkDialog : Form
             MessageBoxIcon.Question => Theme.Accent,
             _ => Theme.Accent,
         };
-        var badgeLabel = new Label
+        var badgeLabel = new DialogGlyphBadge
         {
-            Text = glyph,
-            AutoSize = false,
-            Size = new Size(30, 30),
-            TextAlign = ContentAlignment.MiddleCenter,
-            BackColor = badge,
-            ForeColor = Theme.Ink,
-            Font = new Font("Segoe UI", 13f, FontStyle.Bold, GraphicsUnit.Point),
-            Location = new Point(22, 24),
-            UseMnemonic = false,
+            Size = new Size(32, 32),
+            Glyph = glyph,
+            BadgeColor = badge,
+            GlyphColor = icon == MessageBoxIcon.Error ? Color.White : Theme.Ink,
+            Location = new Point(21, 24),
         };
 
         const int textWidth = 460;
@@ -126,7 +122,7 @@ internal sealed class DarkDialog : Form
             totalWidth += button.Width + gap;
         }
         totalWidth -= gap;
-        int left = width - 24 - totalWidth;
+        int left = Math.Max(16, (width - totalWidth) / 2);
         int top = height - 24 - buttonHeight;
         for (int index = 0; index < specs.Count; index++)
         {
@@ -158,7 +154,7 @@ internal sealed class DarkDialog : Form
         }
         AcceptButton = buttonsList[defaultIndex];
         // Явно ставим фокус на кнопку по умолчанию: для опасных подтверждений
-        // это «Нет», чтобы случайный Enter не удалил данные.
+        // это "Нет", чтобы случайный Enter не удалил данные.
         Shown += (_, _) =>
         {
             if (buttonsList.Count > defaultIndex)
@@ -200,5 +196,54 @@ internal sealed class DarkDialog : Form
             dialog.ShowDialog();
         }
         return dialog._result;
+    }
+}
+
+/// <summary>
+/// Аккуратный значок диалога: скруглённый квадрат и символ, отцентрированный
+/// по измеренным пикселям глифа, а не по общим метрикам строки шрифта.
+/// </summary>
+internal sealed class DialogGlyphBadge : Control
+{
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public string Glyph { get; set; } = "";
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public Color BadgeColor { get; set; } = Theme.Accent;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public Color GlyphColor { get; set; } = Theme.Ink;
+
+    public DialogGlyphBadge()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Theme.Bg;
+        Size = new Size(32, 32);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.Clear(Parent?.BackColor ?? Theme.Bg);
+        const float inset = 1.5f;
+        var rect = new RectangleF(inset, inset, Width - inset * 2, Height - inset * 2);
+        float radius = 8f;
+        float d = radius * 2f;
+        using var path = new System.Drawing.Drawing2D.GraphicsPath();
+        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        using var fill = new SolidBrush(BadgeColor);
+        g.FillPath(fill, path);
+
+        using var font = new Font("Segoe UI", 16f, FontStyle.Bold, GraphicsUnit.Pixel);
+        var flags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+        var measured = TextRenderer.MeasureText(g, Glyph, font, Size.Empty, flags);
+        // У "!" сверху есть заметный свисающий вынос; сдвигаем на 1 px для оптического центра.
+        int nudge = Glyph is "!" ? -1 : 0;
+        var target = new Point((Width - measured.Width) / 2, (Height - measured.Height) / 2 + nudge);
+        TextRenderer.DrawText(g, Glyph, font, target, GlyphColor, flags);
     }
 }

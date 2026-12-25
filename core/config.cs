@@ -18,6 +18,12 @@ public sealed class AppConfig
     // Папка steamapps/workshop/content/730, выбранная пользователем.
     public string WorkshopPath { get; set; } = "";
 
+    // Личная папка карт Source 1/2 (BSP/VPK), которую пользователь выбрал для дополнительного поиска.
+    public string CustomMapFolder { get; set; } = "";
+
+    // Все добавленные пользователем корни поиска карт (сканируются рекурсивно).
+    public List<string> SearchPaths { get; set; } = new();
+
     // Публичная ссылка на папку Яндекс.Диска с архивами <id>.zip.
     public string YandexUrl { get; set; } = "";
 
@@ -33,7 +39,7 @@ public sealed class AppConfig
     // Код языка интерфейса: ru, en или код внешнего языка из папки languages.
     public string Language { get; set; } = "ru";
 
-    // Фильтр режима при запуске: ALL, ZE, ZM, MG, OTHER.
+    // Фильтр режима при запуске: ALL, ZE, ZM, MG_COOP, SURF, KZ_BHOP, OTHER.
     public string ModeFilter { get; set; } = "ALL";
 
     // Вид списка при запуске: list (список) или grid (карточки).
@@ -57,7 +63,7 @@ public sealed class AppConfig
     // Допуск сравнения размера VPK с Workshop, проценты.
     public double SizeMatchPercent { get; set; } = 0.5;
 
-    // Минимальный допуск сравнения размера в байтах (1 МБ); 0 — строгое сравнение.
+    // Минимальный допуск сравнения размера в байтах (1 МБ); 0 - строгое сравнение.
     public long SizeMatchMinBytes { get; set; } = 1048576;
 
     // Пользовательские группы карт (обычно меняются в окне групп).
@@ -78,6 +84,8 @@ public sealed class AppConfig
         return new AppConfig
         {
             WorkshopPath = WorkshopPath,
+            CustomMapFolder = CustomMapFolder,
+            SearchPaths = (SearchPaths ?? new List<string>()).ToList(),
             YandexUrl = YandexUrl,
             CollectionUrl = CollectionUrl,
             SourceMode = SourceMode,
@@ -141,7 +149,7 @@ public static class ConfigDocument
     private static readonly (string Section, string[] Fields)[] Sections =
     {
         ("general", new[] { "language", "view_mode", "mode_filter" }),
-        ("paths", new[] { "workshop_path" }),
+        ("paths", new[] { "workshop_path", "custom_map_folder", "search_paths" }),
         ("sources", new[] { "source_mode", "yandex_url", "web_catalog_url", "collection_url" }),
         ("steam", new[]
         {
@@ -156,7 +164,7 @@ public static class ConfigDocument
     // Все известные поля в порядке DEFAULTS (важно для нормализации и документа).
     private static readonly string[] Fields =
     {
-        "workshop_path", "yandex_url", "collection_url", "source_mode", "web_catalog_url",
+        "workshop_path", "custom_map_folder", "search_paths", "yandex_url", "collection_url", "source_mode", "web_catalog_url",
         "language", "mode_filter", "view_mode", "allow_steam_api", "fetch_authors_from_pages",
         "steam_page_gap_seconds", "steam_api_gap_seconds", "preview_gap_seconds",
         "size_match_percent", "size_match_min_bytes", "custom_groups", "window_positions",
@@ -180,12 +188,12 @@ public static class ConfigDocument
     // Допустимые значения перечислимых полей; всё прочее заменяется значением по умолчанию.
     private static readonly Dictionary<string, string[]> Choices = new(StringComparer.Ordinal)
     {
-        ["mode_filter"] = new[] { "ALL", "ZE", "ZM", "MG", "OTHER" },
+        ["mode_filter"] = Core.Modes,
         ["source_mode"] = new[] { "yandex", "web", "collection" },
         ["view_mode"] = new[] { "list", "grid" },
     };
 
-    // Допустимый код языка: 2–3 латинские буквы и необязательный суффикс вида -br / _cn.
+    // Допустимый код языка: 2-3 латинские буквы и необязательный суффикс вида -br / _cn.
     private static readonly Regex LanguageRegex =
         new(@"^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})?$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
@@ -230,12 +238,14 @@ public static class ConfigDocument
         ["ru"] = new(StringComparer.Ordinal)
         {
             ["workshop_path"] = "Папка steamapps/workshop/content/730. В программе меняется кнопкой “Выбрать…”.",
+            ["custom_map_folder"] = "Личная папка с картами .bsp/.vpk для дополнительного поиска. Пустая строка - не сканировать.",
+            ["search_paths"] = "Список папок пользователя для рекурсивного поиска карт BSP/VPK.",
             ["yandex_url"] = "Публичная ссылка на папку Яндекс.Диска с архивами <workshop_id>.zip.",
             ["collection_url"] = "Ссылка на публичную коллекцию карт Steam Workshop или её числовой ID.",
             ["source_mode"] = "Выбранный способ скачивания: yandex, web или collection.",
             ["web_catalog_url"] = "Ссылка на веб-каталог: JSON/TXT со списком карт или HTML-страница с zip-ссылками. Вход в Steam не нужен.",
             ["language"] = "Язык интерфейса: ru, en или код языка из папки languages (например, de или pt-br).",
-            ["mode_filter"] = "Фильтр режима при запуске: ALL, ZE, ZM, MG, OTHER.",
+            ["mode_filter"] = "Фильтр режима при запуске: ALL, ZE, ZM, MG_COOP, SURF, KZ_BHOP, OTHER.",
             ["view_mode"] = "Вид списка при запуске: list (список) или grid (карточки).",
             ["allow_steam_api"] = "true - обновлять названия, превью и размеры из Steam; false - только локальный кэш.",
             ["fetch_authors_from_pages"] = "true - читать ники авторов со страниц карт. Steam может ограничить частые дополнительные запросы.",
@@ -250,12 +260,14 @@ public static class ConfigDocument
         ["en"] = new(StringComparer.Ordinal)
         {
             ["workshop_path"] = "Path to steamapps/workshop/content/730. Changeable via Browse.",
+            ["custom_map_folder"] = "Personal folder with .bsp/.vpk maps for additional scanning. Empty - do not scan.",
+            ["search_paths"] = "User folders scanned recursively for BSP/VPK maps.",
             ["yandex_url"] = "Public Yandex.Disk folder link with <workshop_id>.zip archives.",
             ["collection_url"] = "Public Steam Workshop map collection link or its numeric ID.",
             ["source_mode"] = "Selected download method: yandex, web or collection.",
             ["web_catalog_url"] = "Web catalog link: JSON/TXT map list or an HTML page with zip links. No Steam login.",
             ["language"] = "Interface language: ru, en or a code from the languages folder (for example de or pt-br).",
-            ["mode_filter"] = "Mode filter at startup: ALL, ZE, ZM, MG, OTHER.",
+            ["mode_filter"] = "Mode filter at startup: ALL, ZE, ZM, MG_COOP, SURF, KZ_BHOP, OTHER.",
             ["view_mode"] = "Startup list view: list or grid (cards).",
             ["allow_steam_api"] = "true - refresh titles/previews/sizes from Steam; false - local cache only.",
             ["fetch_authors_from_pages"] = "true - fetch author nicknames from map pages. Steam may limit frequent extra requests.",
@@ -439,7 +451,7 @@ public static class ConfigDocument
             {
                 continue;
             }
-            // Помимо координат храним размеры окна и признак «развёрнуто»:
+            // Помимо координат храним размеры окна и признак "развёрнуто":
             // старые записи из двух чисел продолжают читаться как позиция без размера.
             var clean = new JsonArray(JsonValue.Create(x), JsonValue.Create(y));
             if (pair.Count >= 4 && TryPositionInt(pair[2], out var width) && TryPositionInt(pair[3], out var height)
@@ -504,13 +516,33 @@ public static class ConfigDocument
         switch (field)
         {
             case "workshop_path":
+            case "custom_map_folder":
+                return JsonValue.Create(PathStandard.Normalize(AsString(node) ?? (string?)GetDefault(defaults, field) ?? ""));
             case "yandex_url":
             case "collection_url":
             case "web_catalog_url":
                 // Строки: не-строка заменяется пустой строкой (значением по умолчанию).
                 return JsonValue.Create(AsString(node) ?? (string?)GetDefault(defaults, field) ?? "");
-            case "source_mode":
+            case "search_paths":
+            {
+                var list = new List<string>();
+                if (node is JsonArray array)
+                {
+                    foreach (var item in array)
+                    {
+                        var value = PathStandard.Normalize(AsString(item));
+                        if (value.Length > 0 && !list.Contains(value, StringComparer.OrdinalIgnoreCase)) list.Add(value);
+                    }
+                }
+                return new JsonArray(list.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
+            }
             case "mode_filter":
+            {
+                // Старые KZ/BHOP/MG/COOP мигрируют в объединённые режимы без потери фильтра.
+                var text = AsString(node);
+                return JsonValue.Create(text is not null ? Core.NormalizeModeFilter(text) : "ALL");
+            }
+            case "source_mode":
             case "view_mode":
             {
                 // Перечислимые поля: только точное совпадение со списком, иначе дефолт.
@@ -554,7 +586,7 @@ public static class ConfigDocument
                 return JsonValue.Create((double)GetDefault(defaults, field)!);
             }
             case "custom_groups":
-                // Группы чистятся и дедуплицируются; результат — всегда JSON-массив.
+                // Группы чистятся и дедуплицируются; результат - всегда JSON-массив.
                 return GroupsToNode(Groups.Normalize(node));
             case "window_positions":
                 return NormalizePositions(node);
@@ -569,6 +601,7 @@ public static class ConfigDocument
         return field switch
         {
             "workshop_path" => defaults.WorkshopPath,
+            "custom_map_folder" => defaults.CustomMapFolder,
             "yandex_url" => defaults.YandexUrl,
             "collection_url" => defaults.CollectionUrl,
             "web_catalog_url" => defaults.WebCatalogUrl,
@@ -656,6 +689,10 @@ public static class ConfigDocument
             switch (field)
             {
                 case "workshop_path": result.WorkshopPath = coerced!.GetValue<string>(); break;
+                case "custom_map_folder": result.CustomMapFolder = coerced!.GetValue<string>(); break;
+                case "search_paths":
+                    result.SearchPaths = coerced!.AsArray().Select(item => item!.GetValue<string>()).ToList();
+                    break;
                 case "yandex_url": result.YandexUrl = coerced!.GetValue<string>(); break;
                 case "collection_url": result.CollectionUrl = coerced!.GetValue<string>(); break;
                 case "source_mode": result.SourceMode = coerced!.GetValue<string>(); break;
@@ -679,6 +716,11 @@ public static class ConfigDocument
                     break;
             }
         }
+        // Миграция личной папки из v1.1.1 в общий список папок поиска.
+        if (result.CustomMapFolder.Length > 0 && !result.SearchPaths.Contains(result.CustomMapFolder, StringComparer.OrdinalIgnoreCase))
+        {
+            result.SearchPaths.Add(result.CustomMapFolder);
+        }
         return result;
     }
 
@@ -692,7 +734,7 @@ public static class ConfigDocument
         }
         catch (JsonException)
         {
-            // Битый/непригодный элемент трактуем как пустой документ — все значения по умолчанию.
+            // Битый/непригодный элемент трактуем как пустой документ - все значения по умолчанию.
             node = null;
         }
         return Normalize(node);
@@ -707,6 +749,9 @@ public static class ConfigDocument
         var raw = new JsonObject
         {
             ["workshop_path"] = config.WorkshopPath,
+            ["custom_map_folder"] = config.CustomMapFolder,
+            ["search_paths"] = new JsonArray((config.SearchPaths ?? new List<string>())
+                .Select(value => (JsonNode?)JsonValue.Create(PathStandard.Normalize(value))).ToArray()),
             ["yandex_url"] = config.YandexUrl,
             ["collection_url"] = config.CollectionUrl,
             ["source_mode"] = config.SourceMode,
@@ -718,7 +763,7 @@ public static class ConfigDocument
             ["fetch_authors_from_pages"] = config.FetchAuthorsFromPages,
             ["size_match_min_bytes"] = config.SizeMatchMinBytes,
         };
-        // NaN/бесконечность нельзя записать в JsonValue: такое поле пропускаем — Coerce вернёт дефолт.
+        // NaN/бесконечность нельзя записать в JsonValue: такое поле пропускаем - Coerce вернёт дефолт.
         if (double.IsFinite(config.SteamPageGapSeconds))
         {
             raw["steam_page_gap_seconds"] = config.SteamPageGapSeconds;
@@ -792,6 +837,9 @@ public static class ConfigDocument
         return field switch
         {
             "workshop_path" => JsonValue.Create(cfg.WorkshopPath),
+            "custom_map_folder" => JsonValue.Create(cfg.CustomMapFolder),
+            "search_paths" => new JsonArray((cfg.SearchPaths ?? new List<string>())
+                .Select(value => (JsonNode?)JsonValue.Create(PathStandard.Normalize(value))).ToArray()),
             "yandex_url" => JsonValue.Create(cfg.YandexUrl),
             "collection_url" => JsonValue.Create(cfg.CollectionUrl),
             "source_mode" => JsonValue.Create(cfg.SourceMode),
@@ -849,7 +897,7 @@ public static class ConfigDocument
                 doc[section] = values;
             }
         }
-        // Справка _help: general — просто заголовок строкой, остальные секции — объекты с title и полями.
+        // Справка _help: general - просто заголовок строкой, остальные секции - объекты с title и полями.
         var help = new JsonObject
         {
             ["general"] = JsonValue.Create(SectionTitles[helpLang]["general"]),

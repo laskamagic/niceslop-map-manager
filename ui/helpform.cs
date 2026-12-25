@@ -4,8 +4,8 @@ using CoreLib = NiceSlop.Core.Core;
 namespace NiceSlop.UI;
 
 /// <summary>
-/// Окно справки с тремя вкладками: руководство, «О программе» и лицензия.
-/// Вкладки — собственные тёмные кнопки, поэтому в окне нет ни светлой полосы
+/// Окно справки с тремя вкладками: руководство, "О программе" и лицензия.
+/// Вкладки - собственные тёмные кнопки, поэтому в окне нет ни светлой полосы
 /// системного TabControl, ни белой рамки. Текст каждой вкладки занимает ровно
 /// столько высоты, сколько нужно содержимому, а кнопка документа стоит сразу
 /// под ним.
@@ -55,7 +55,7 @@ public sealed class HelpForm : Form
         Icon = main.AppIcon;
         Theme.EnableDarkTitleBar(this);
 
-        // Содержимое вкладок: каждая страница — обычная тёмная панель.
+        // Содержимое вкладок: каждая страница - обычная тёмная панель.
         _content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
         _content.Resize += (_, _) => LayoutContent();
 
@@ -93,7 +93,7 @@ public sealed class HelpForm : Form
         AddTab(main.Tr("help_tab_guide"), main.Tr("help_guide_text"), main.Tr("help_readme_btn"), true,
             () => main.OpenDocFile("readme.md"));
 
-        // Вкладка «О программе»: значок, название и версия над текстом.
+        // Вкладка "О программе": значок, название и версия над текстом.
         var aboutHeader = BuildAboutHeader(main);
         AddTab(main.Tr("help_tab_about"), main.Tr("about_text"), main.Tr("credits_open_btn"), false,
             () => main.OpenDocFile("credits.md"), aboutHeader);
@@ -112,7 +112,7 @@ public sealed class HelpForm : Form
         FormClosed += (_, _) => main.ForgetWindow("help", this);
     }
 
-    /// <summary>Создаёт тёмную панель-шапку вкладки «О программе».</summary>
+    /// <summary>Создаёт тёмную панель-шапку вкладки "О программе".</summary>
     private static Panel BuildAboutHeader(MainForm main)
     {
         var header = new Panel
@@ -230,7 +230,7 @@ public sealed class HelpForm : Form
 
     /// <summary>
     /// Раскладывает текущую страницу: блок текста получает высоту своего
-    /// содержимого (но не больше доступной области), кнопка — сразу под ним.
+    /// содержимого (но не больше доступной области), кнопка - сразу под ним.
     /// </summary>
     private void LayoutContent()
     {

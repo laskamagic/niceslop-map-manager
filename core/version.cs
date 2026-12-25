@@ -9,14 +9,14 @@ public static class AppInfo
     // Отображаемое имя приложения. Используется в заголовках окон, сообщениях и User-Agent.
     public const string AppName = "NiceSlop: map manager";
 
-    // Версия приложения в коротком виде — так она показывается пользователю.
-    public const string Version = "v1.0";
+    // Версия приложения в коротком виде - так она показывается пользователю.
+    public const string Version = "v1.1.5";
 
     // Строка User-Agent для всех HTTP-запросов приложения.
-    public const string UserAgent = "NiceSlop: map manager/v1.0";
+    public const string UserAgent = "NiceSlop: map manager/v1.1.5";
 
     // Полный заголовок окна: название и версия.
-    public const string DisplayTitle = "NiceSlop: map manager v1.0";
+    public const string DisplayTitle = "NiceSlop: map manager v1.1.5";
 
     // Имя папки данных внутри %LOCALAPPDATA%.
     public const string DataFolderName = "NiceSlop";

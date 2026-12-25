@@ -52,11 +52,20 @@ public sealed class RuntimePaths
     // Значки icons.
     public string Icons { get; }
 
-    // Старый файл config.json в каталоге данных — только резервное чтение настроек.
+    // Старый файл config.json в каталоге данных - только резервное чтение настроек.
     public string LegacyConfig { get; }
 
     // Пользовательские языки languages.
     public string Languages { get; }
+
+    // Канонические документы карт профиля: maps/niceslop_info_<id>.
+    public string MapsDir { get; }
+
+    // Единый индекс приложения index.json (авторы, каталоги, локальный кэш, кэш VPK).
+    public string Index { get; }
+
+    // Резервные копии файлов, заменённых при установке карт в игру.
+    public string Backups { get; }
 
     // true, если каталог данных задан аргументом или переменной окружения.
     public bool Custom { get; }
@@ -77,6 +86,9 @@ public sealed class RuntimePaths
         Icons = Path.Combine(baseDir, "icons");
         LegacyConfig = Path.Combine(baseDir, "config.json");
         Languages = Path.Combine(baseDir, "languages");
+        MapsDir = Path.Combine(baseDir, "maps");
+        Index = Path.Combine(baseDir, "index.json");
+        Backups = Path.Combine(baseDir, "backups");
         Custom = custom;
     }
 
@@ -87,7 +99,7 @@ public sealed class RuntimePaths
     /// </summary>
     public static RuntimePaths Discover(string? baseOverride = null)
     {
-        // Пустая строка/отсутствие аргумента означают «взять переменную окружения или AppData».
+        // Пустая строка/отсутствие аргумента означают "взять переменную окружения или AppData".
         var overrideValue = !string.IsNullOrEmpty(baseOverride)
             ? baseOverride
             : Environment.GetEnvironmentVariable(AppInfo.HomeEnvVar);
@@ -102,7 +114,7 @@ public sealed class RuntimePaths
             string root;
             if (OperatingSystem.IsWindows())
             {
-                // На Windows данные всегда в LOCALAPPDATA; если переменной нет — типовой профиль.
+                // На Windows данные всегда в LOCALAPPDATA; если переменной нет - типовой профиль.
                 var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
                 root = !string.IsNullOrEmpty(localAppData)
                     ? localAppData
@@ -192,7 +204,7 @@ public static class Storage
             }
             catch (Exception)
             {
-                // Некорректный путь/нет доступа — пробуем следующий вариант.
+                // Некорректный путь/нет доступа - пробуем следующий вариант.
             }
         }
         return null;
@@ -261,7 +273,7 @@ public static class Storage
             }
             if (data is null)
             {
-                // В сборке нет документа — существующую копию не трогаем.
+                // В сборке нет документа - существующую копию не трогаем.
                 report.Missing.Add(name);
                 continue;
             }
@@ -269,7 +281,7 @@ public static class Storage
             var temporary = destination + "." + Environment.ProcessId + ".tmp";
             try
             {
-                // 2. Совпадающие байты — ничего не пишем.
+                // 2. Совпадающие байты - ничего не пишем.
                 if (File.Exists(destination) && File.ReadAllBytes(destination).AsSpan().SequenceEqual(data))
                 {
                     report.Unchanged.Add(name);
@@ -293,7 +305,7 @@ public static class Storage
                 }
                 catch (Exception)
                 {
-                    // Временный файл мог не создаваться — не критично.
+                    // Временный файл мог не создаваться - не критично.
                 }
                 report.Ok = false;
                 report.Failed.Add(name);
@@ -344,8 +356,18 @@ public static class Storage
     /// </summary>
     public static bool WriteJson(string path, object? data, bool pretty = true)
     {
+        return TryWriteJson(path, data, out _);
+    }
+
+    /// <summary>
+    /// Та же атомарная запись JSON, но с причиной сбоя в error (для журнала, статуса и карточки).
+    /// </summary>
+    public static bool TryWriteJson(string path, object? data, out string error, bool pretty = true)
+    {
+        error = "";
         if (string.IsNullOrEmpty(path))
         {
+            error = "пустой путь файла";
             return false;
         }
         var target = path;
@@ -386,9 +408,10 @@ public static class Storage
             File.Move(temporary, target, overwrite: true);
             return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException
                                           or JsonException or ArgumentException or InvalidOperationException)
         {
+            error = exception.Message;
             // Не оставляем недописанный временный файл.
             try
             {
@@ -399,8 +422,161 @@ public static class Storage
             }
             catch (Exception)
             {
-                // Удаление временного файла — по возможности.
+                // Удаление временного файла - по возможности.
             }
+            return false;
+        }
+    }
+
+    // Поля старого маркера, которые не входят в MapInfo и должны пережить расширение файла.
+    private static readonly string[] LegacyMarkerKeys =
+    {
+        "version_ts", "steam_time_updated_at_download", "source", "archive", "downloaded_at",
+    };
+
+    /// <summary>
+    /// Атомарно сохраняет полный niceslop_info_&lt;id&gt; в профиле NiceSlop.
+    /// Папки игр, Workshop и выбранные пользователем каталоги при этом не изменяются.
+    /// </summary>
+    public static bool SaveMapInfo(MapInfo map, RuntimePaths? paths = null)
+    {
+        if (map is null)
+        {
+            return false;
+        }
+        var path = GameMapLibrary.InfoPath(map, paths?.Base);
+        if (path.Length == 0)
+        {
+            map.InfoError = "не удалось определить путь niceslop_info";
+            return false;
+        }
+        JsonObject? node;
+        try
+        {
+            node = JsonSerializer.SerializeToNode(map, WriteOptions) as JsonObject;
+        }
+        catch (Exception exception)
+        {
+            map.InfoError = $"не удалось подготовить {Path.GetFileName(path)}: {exception.Message}";
+            return false;
+        }
+        if (node is null)
+        {
+            map.InfoError = "не удалось подготовить " + Path.GetFileName(path);
+            return false;
+        }
+        JsonObject? previous = ReadJson(path, null) as JsonObject;
+        if (previous is null)
+        {
+            var oldNamed = GameMapLibrary.LegacyInfoPath(map);
+            previous = (oldNamed.Length > 0 ? ReadJson(oldNamed, null) : null) as JsonObject;
+            if (previous is null && !string.IsNullOrWhiteSpace(map.LocalPath))
+            {
+                var folder = Directory.Exists(map.LocalPath) ? map.LocalPath : Path.GetDirectoryName(map.LocalPath) ?? "";
+                if (folder.Length > 0) previous = ReadJson(Path.Combine(folder, Core.LegacyMapInfoName), null) as JsonObject;
+            }
+        }
+        if (previous is not null)
+        {
+            foreach (var key in LegacyMarkerKeys)
+            {
+                if (!node.ContainsKey(key) && previous.TryGetPropertyValue(key, out var old) && old is not null)
+                {
+                    node[key] = old.DeepClone();
+                }
+            }
+        }
+        map.InfoVersion = 1;
+        node["info_version"] = 1;
+        bool ok = TryWriteJson(path, node, out string error);
+        if (!ok)
+        {
+            // Причина доступна в карточке карты (NoteFor) и в журнале сохранения.
+            map.InfoError = $"не удалось записать {Path.GetFileName(path)}: {error}";
+            return false;
+        }
+        map.InfoError = "";
+        return true;
+    }
+
+    /// <summary>
+    /// Сохраняет данные бывшего маркера скачанной карты только в niceslop_info_&lt;id&gt; профиля.
+    /// Папка игры или Workshop не изменяется. Существующий документ дополняется, поэтому
+    /// избранное, автор и название не теряются. Возвращает обновлённый документ;
+    /// при ошибке записи бросает IOException с причиной.
+    /// </summary>
+    public static MapInfo WriteDownloadMarker(RuntimePaths paths, string folder, string pid, long versionTs,
+        long? wsUpdated, string? mapName, string? sourceUrl, string? downloadSource, string? archiveName,
+        long? downloadedAt = null, string? method = null)
+    {
+        string path = GameMapLibrary.InfoStoragePath(pid, paths.Base);
+        var marker = GameMapLibrary.ReadInfo(path) ?? Core.NewMap(pid);
+        marker.Id = pid;
+        marker.RawId = pid;
+        marker.Game = MapGames.Cs2;
+        marker.LocalKind = "workshop";
+        marker.LocalPath = PathStandard.NormalizeExisting(folder);
+        if (marker.LocalPath.Length == 0)
+        {
+            marker.LocalPath = PathStandard.Normalize(folder);
+        }
+        marker.VersionTs = versionTs;
+        marker.LocalTs = versionTs;
+        marker.LocalSrc = "download marker";
+        marker.DlWsTs = wsUpdated;
+        marker.DownloadedAt = downloadedAt ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        marker.Archive = archiveName;
+        marker.SourceUrl = sourceUrl ?? "";
+        marker.Method = method;
+        marker.DownloadSource = (downloadSource ?? "").Trim().ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(mapName))
+        {
+            marker.MapName = mapName!;
+            marker.MapSrc = "vpk";
+        }
+        if (!SaveMapInfo(marker, paths))
+        {
+            string reason = marker.InfoError.Length > 0 ? marker.InfoError : "не удалось записать документ карты";
+            throw new IOException("Метаданные загрузки не сохранены в профиль: " + reason);
+        }
+        return marker;
+    }
+
+    /// <summary>Снимок канонического документа карты для отката неудачной установки (null, если файла нет).</summary>
+    public static byte[]? ReadMapDocument(RuntimePaths paths, string id)
+    {
+        try
+        {
+            string path = GameMapLibrary.InfoStoragePath(id, paths.Base);
+            return File.Exists(path) ? File.ReadAllBytes(path) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Возвращает канонический документ к снимку ReadMapDocument после отката файлов карты.</summary>
+    public static bool RestoreMapDocument(RuntimePaths paths, string id, byte[]? oldDocument)
+    {
+        string path = GameMapLibrary.InfoStoragePath(id, paths.Base);
+        try
+        {
+            if (oldDocument is null)
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+                return true;
+            }
+            string temporary = path + "." + Environment.ProcessId + ".restore.tmp";
+            File.WriteAllBytes(temporary, oldDocument);
+            File.Move(temporary, path, overwrite: true);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException or NotSupportedException)
+        {
             return false;
         }
     }
@@ -421,7 +597,7 @@ public static class Storage
         }
     }
 
-    /// <summary>Типизированное чтение JSON (public-свойства, имена без учёта регистра); при ошибке — fallback.</summary>
+    /// <summary>Типизированное чтение JSON (public-свойства, имена без учёта регистра); при ошибке - fallback.</summary>
     public static T? ReadJson<T>(string path, T? fallback = default)
     {
         try
@@ -571,7 +747,7 @@ public static class Storage
         return result;
     }
 
-    // «Истинность» значения по правилам Python (bool(value)): null, 0, "", false, пустые коллекции — ложь.
+    // "Истинность" значения по правилам Python (bool(value)): null, 0, "", false, пустые коллекции - ложь.
     private static bool TruthyValue(JsonNode? node)
     {
         if (node is null)
@@ -614,6 +790,7 @@ public static class Storage
         return new CloudEntry
         {
             Source = TextOf(raw["source"]),
+            Game = OptionalText(raw["game"]),
             Path = TextOf(raw["path"]),
             Url = TextOf(raw["url"]),
             Name = TextOf(raw["name"]),
@@ -624,7 +801,7 @@ public static class Storage
             Author = OptionalText(raw["author"]),
             Tags = OptionalText(raw["tags"]),
             PreviewUrl = OptionalText(raw["preview_url"]),
-            Mode = OptionalText(raw["mode"]),
+            Mode = ModeValue(raw["mode"]),
             Coauthors = raw["coauthors"] is JsonArray ? StringListValue(raw["coauthors"]) : null,
             WsSize = NullableLongValue(raw["ws_size"]),
             WsUpdated = NullableLongValue(raw["ws_updated"]),
@@ -656,19 +833,35 @@ public static class Storage
             DownloadSource = TextOf(raw["download_source"]),
             ScanVersion = TryLongValue(raw["scan_version"], out var scanVersion) ? (int)Math.Clamp(scanVersion, int.MinValue, int.MaxValue) : 0,
             VpkSkipped = StringListValue(raw["vpk_skipped"]),
+            ScanErrors = StringListValue(raw["scan_errors"]),
             Reused = false,
         };
     }
 
+    // Режим каталога: старые KZ/BHOP/MG/COOP мигрируют в объединённые ключи, мусор даёт null.
+    private static string? ModeValue(JsonNode? node)
+    {
+        var text = OptionalText(node);
+        if (text is null)
+        {
+            return null;
+        }
+        var normalized = Core.NormalizeMode(text);
+        return normalized.Length > 0 ? normalized : null;
+    }
+
     /// <summary>
-    /// Загружает состояние: settings.json (при отсутствии/порче — config.json как резерв),
-    /// карты, авторов, облако и локальный кэш. Карты и облако при отсутствии файлов кэша могут
-    /// браться из старых плоских полей документа настроек. Локальный кэш применяется, только
-    /// если его root совпадает с workshop_path; облачные записи прикрепляются к картам (Cloud).
-    /// Ошибки чтения не бросаются: неподходящие данные заменяются пустыми/дефолтными.
+    /// Загружает состояние: settings.json (при отсутствии/порче - config.json как резерв),
+    /// канонические документы maps/niceslop_info_&lt;id&gt;, единый индекс index.json.
+    /// При первом запуске новой версии старые cache/*.json только читаются для миграции:
+    /// после успешной записи канонических документов и индекса они удаляются.
+    /// Ошибки чтения не бросаются: причины собираются в AppState.LoadIssues для журнала и статуса.
     /// </summary>
     public static AppState LoadState(RuntimePaths paths)
     {
+        var state = new AppState();
+        var issues = state.LoadIssues;
+
         // 1. Документ настроек: settings.json, иначе config.json (только чтение, без перезаписи).
         JsonObject? raw = null;
         foreach (var candidate in new[] { paths.Config, paths.LegacyConfig })
@@ -682,202 +875,125 @@ public static class Storage
         }
         raw ??= new JsonObject();
         var cfg = ConfigDocument.Normalize(raw);
+        state.Config = cfg;
 
-        // 2. Сырые карты: cache/maps.json; если файла нет/он битый — старое поле maps в настройках.
-        JsonNode? mapsNode = ReadJson(paths.CacheMaps, null);
-        if (mapsNode is null)
+        // 2. Канонические документы карт из профиля. Имя файла включает полный ID с игрой.
+        var mapsDir = paths.MapsDir;
+        if (File.Exists(mapsDir) && !Directory.Exists(mapsDir))
         {
-            mapsNode = raw["maps"];
+            issues.Add($"Папка профиля карт недоступна ({mapsDir}): путь занят файлом");
         }
-        var mapsRaw = mapsNode as JsonObject ?? new JsonObject();
-
-        // 3. Авторы: cache/authors.json; иначе people/profiles из документа настроек.
-        JsonNode? authorsNode = ReadJson(paths.CacheAuthors, null);
-        if (authorsNode is null)
+        else if (Directory.Exists(mapsDir))
         {
-            var peopleFallback = raw["people"] as JsonObject ?? new JsonObject();
-            var profilesFallback = raw["profiles"] as JsonObject ?? new JsonObject();
-            authorsNode = new JsonObject
+            List<string> files;
+            try
             {
-                ["people"] = peopleFallback.DeepClone(),
-                ["profiles"] = profilesFallback.DeepClone(),
-            };
-        }
-        var authorsRaw = authorsNode as JsonObject ?? new JsonObject();
-
-        // 4. Облако: cache/cloud.json; иначе старое поле cloud в настройках.
-        JsonNode? cloudNode = ReadJson(paths.CacheCloud, null);
-        if (cloudNode is null)
-        {
-            cloudNode = raw["cloud"];
-        }
-        var cloudRaw = cloudNode as JsonObject ?? new JsonObject();
-
-        // 5. Карты: поля META_KEYS, терпимо к старым именам (type -> mode) и типам значений.
-        var maps = new Dictionary<string, MapInfo>(StringComparer.Ordinal);
-        foreach (var pair in mapsRaw)
-        {
-            if (pair.Value is not JsonObject rawMeta)
-            {
-                continue;
+                files = Directory.EnumerateFiles(mapsDir, "niceslop_info_*", SearchOption.TopDirectoryOnly)
+                    .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToList();
             }
-            var pid = pair.Key;
-            var m = Core.NewMap(pid);
-            // В старых файлах режим мог называться type; он имеет приоритет только если mode отсутствует.
-            var modeFromType = !rawMeta.ContainsKey("mode") && rawMeta.ContainsKey("type");
-            var modeNode = modeFromType ? rawMeta["type"] : rawMeta["mode"];
-            foreach (var key in Core.MetaKeys)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {
-                var node = key == "mode" ? modeNode : rawMeta[key];
-                // null/отсутствующее значение не перезаписывает дефолт (как `md[key] is not None`).
-                if (node is null)
+                files = new List<string>();
+                issues.Add($"Папка профиля карт недоступна ({mapsDir}): {error.Message}");
+            }
+            foreach (var file in files)
+            {
+                var readErrors = new List<string>();
+                var info = GameMapLibrary.ReadInfo(file, readErrors);
+                if (info is null)
                 {
+                    if (readErrors.Count > 0)
+                    {
+                        issues.Add($"Документ карты в профиле повреждён или недоступен: {readErrors[0]}");
+                    }
                     continue;
                 }
-                switch (key)
+                if (string.IsNullOrWhiteSpace(info.Id))
                 {
-                    case "title": m.Title = TextOf(node, m.Title); break;
-                    case "preview_url": m.PreviewUrl = TextOf(node, ""); break;
-                    case "ws_updated": m.WsUpdated = NullableLongValue(node); break;
-                    case "ws_created": m.WsCreated = NullableLongValue(node); break;
-                    case "ws_size": m.WsSize = TryLongValue(node, out var wsSize) ? wsSize : 0; break;
-                    case "creator": m.Creator = TextOf(node, ""); break;
-                    case "author": m.Author = TextOf(node, ""); break;
-                    case "coauthors": m.Coauthors = StringListValue(node); break;
-                    case "mode":
-                        // type приводится к верхнему регистру (как str(type).upper()); mode — как есть.
-                        m.Mode = modeFromType ? TextOf(node, "OTHER").ToUpperInvariant() : TextOf(node, "OTHER");
-                        break;
-                    case "tags": m.Tags = TextOf(node, ""); break;
-                    case "map_name": m.MapName = TextOf(node, ""); break;
-                    case "map_src": m.MapSrc = TextOf(node, ""); break;
-                    case "vpk_name": m.VpkName = TextOf(node, ""); break;
-                    case "map_names": m.MapNames = StringListValue(node); break;
-                    case "skyboxes": m.Skyboxes = StringListValue(node); break;
-                    case "prefabs": m.Prefabs = StringListValue(node); break;
-                    case "fetched_at": m.FetchedAt = TryLongValue(node, out var fetchedAt) ? fetchedAt : 0; break;
-                    case "problem": m.Problem = TextOf(node, ""); break;
-                    case "favorite": m.Favorite = TruthyValue(node); break;
+                    issues.Add($"{Path.GetFileName(file)}: документ без id карты пропущен");
+                    continue;
+                }
+                GameMapLibrary.NullSafe(info);
+                // InfoBacked в интерфейсе и статусах означает карту, установленную в папку игры
+                // или выбранную личную папку. Документ Workshop-карты из профиля не делает её
+                // локальной: иначе после перезапуска ломались запуск +map_workshop, обложки,
+                // автор, фильтр источников и удаление по ID Workshop.
+                info.InfoBacked = IsGameLocalDocument(info);
+                info.InfoError = "";
+                state.Maps[info.Id] = info;
+            }
+        }
+
+        // 3. Единый индекс index.json; если его нет - читаем старые cache-файлы только для миграции.
+        AppIndex? index = null;
+        bool legacyRead = false;
+        if (File.Exists(paths.Index))
+        {
+            try
+            {
+                index = JsonSerializer.Deserialize<AppIndex>(File.ReadAllText(paths.Index, Encoding.UTF8), TypedReadOptions);
+                if (index is null)
+                {
+                    issues.Add($"Индекс приложения повреждён ({paths.Index}): пустой документ");
                 }
             }
-            // Режим карты допустим только из фиксированного набора; всё остальное — OTHER.
-            if (m.Mode is not ("ZE" or "ZM" or "MG" or "OTHER"))
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException or System.Security.SecurityException)
             {
-                m.Mode = "OTHER";
+                issues.Add($"Индекс приложения не прочитан ({paths.Index}): {error.Message}");
             }
-            // bool(favorite): отсутствие/ложь -> false (уже учтено выше, но фиксируем явно).
-            m.Favorite = TruthyValue(rawMeta["favorite"]);
-            m.Id = pid;
-            maps[pid] = m;
         }
-
-        // 6. Облачный каталог; для карт, которых ещё нет в maps, создаём заготовку и прикрепляем запись.
-        var cloud = new Dictionary<string, CloudEntry>(StringComparer.Ordinal);
-        foreach (var pair in cloudRaw)
+        if (index is null)
         {
-            if (pair.Value is not JsonObject rawEntry)
-            {
-                continue;
-            }
-            var pid = pair.Key;
-            var entry = ParseCloudEntry(rawEntry);
-            cloud[pid] = entry;
-            if (!maps.TryGetValue(pid, out var map))
-            {
-                map = Core.NewMap(pid);
-                maps[pid] = map;
-            }
-            map.Cloud = entry;
+            index = new AppIndex();
+            legacyRead = ReadLegacyCaches(paths, raw, state, index, issues);
         }
-
-        // 6b. Каталоги по источникам: отдельные файлы cache/catalog_<источник>.json.
-        // Старый кэш без таких файлов мигрируем из текущего cloud.json по полю source.
-        var sourceCatalogs = new Dictionary<string, Dictionary<string, CloudEntry>>(StringComparer.Ordinal);
+        index.People ??= new Dictionary<string, PersonEntry>(StringComparer.Ordinal);
+        index.Profiles ??= new Dictionary<string, string>(StringComparer.Ordinal);
+        index.Cloud ??= new Dictionary<string, CloudEntry>(StringComparer.Ordinal);
+        index.SourceCatalogs ??= new Dictionary<string, Dictionary<string, CloudEntry>>(StringComparer.Ordinal);
+        index.LocalScan ??= new IndexLocalScan();
+        index.LocalScan.Items ??= new Dictionary<string, LocalRecord>(StringComparer.Ordinal);
+        index.VpkProbes ??= new Dictionary<string, VpkProbeCache>(StringComparer.OrdinalIgnoreCase);
         foreach (var code in new[] { "yandex", "web", "steam" })
         {
-            var catalog = new Dictionary<string, CloudEntry>(StringComparer.Ordinal);
-            if (ReadJson(Path.Combine(paths.Cache, $"catalog_{code}.json"), null) is JsonObject catalogRaw)
+            if (!index.SourceCatalogs.TryGetValue(code, out var catalog) || catalog is null)
             {
-                foreach (var pair in catalogRaw)
-                {
-                    if (pair.Value is JsonObject rawEntry)
-                    {
-                        catalog[pair.Key] = ParseCloudEntry(rawEntry);
-                    }
-                }
+                index.SourceCatalogs[code] = new Dictionary<string, CloudEntry>(StringComparer.Ordinal);
             }
-            sourceCatalogs[code] = catalog;
         }
-        foreach (var (pid, entry) in cloud)
+        state.People = index.People;
+        state.Profiles = index.Profiles;
+        state.Cloud = index.Cloud;
+        state.SourceCatalogs = index.SourceCatalogs;
+        state.VpkProbes = index.VpkProbes;
+
+        // 4. Прикрепляем текущий облачный каталог к картам; для записей без карты создаём заготовку.
+        foreach (var pair in state.Cloud)
         {
-            string code = (entry.Source ?? "").Trim().ToLowerInvariant() switch
+            if (pair.Value is null)
             {
-                "yandex" => "yandex",
-                "web" => "web",
-                "steam" or "collection" => "steam",
-                _ => "",
-            };
-            if (code.Length > 0 && !sourceCatalogs[code].ContainsKey(pid))
-            {
-                sourceCatalogs[code][pid] = entry;
+                continue;
             }
+            if (!state.Maps.TryGetValue(pair.Key, out var map))
+            {
+                map = Core.NewMap(pair.Key);
+                state.Maps[pair.Key] = map;
+            }
+            if (map.Game.Length == 0 && !string.IsNullOrEmpty(pair.Value.Game))
+            {
+                map.Game = pair.Value.Game;
+            }
+            map.Cloud = pair.Value;
         }
 
-        // 7. Авторы и профили.
-        var people = new Dictionary<string, PersonEntry>(StringComparer.Ordinal);
-        if (authorsRaw["people"] is JsonObject peopleRaw)
-        {
-            foreach (var pair in peopleRaw)
-            {
-                if (pair.Value is not JsonObject personRaw)
-                {
-                    continue;
-                }
-                people[pair.Key] = new PersonEntry
-                {
-                    Author = TextOf(personRaw["author"]),
-                    Co = StringListValue(personRaw["co"]),
-                    Ts = TryLongValue(personRaw["ts"], out var ts) ? ts : 0,
-                    Manual = TruthyValue(personRaw["manual"]),
-                };
-            }
-        }
-        var profiles = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (authorsRaw["profiles"] is JsonObject profilesRaw)
-        {
-            foreach (var pair in profilesRaw)
-            {
-                var text = OptionalText(pair.Value);
-                if (text is not null)
-                {
-                    profiles[pair.Key] = text;
-                }
-            }
-        }
-
-        // 8. Локальный кэш сканирования: {"root": "...", "items": {...}} либо плоский {pid: record}.
-        var localStore = ReadJson(paths.CacheLocal, null) as JsonObject;
-        var localRoot = "";
-        JsonObject localItems;
-        if (localStore is not null && localStore["items"] is JsonObject itemsObject)
-        {
-            localRoot = TextOf(localStore["root"]);
-            localItems = itemsObject;
-        }
-        else if (localStore is not null)
-        {
-            // Совместимость: старый формат без обёртки items.
-            localItems = localStore;
-        }
-        else
-        {
-            localItems = new JsonObject();
-        }
+        // 5. Локальный кэш Workshop применяется, только если его root совпадает с workshop_path.
         var wsNorm = NormalizeRoot(cfg.WorkshopPath);
+        string localRoot = index.LocalScan.Root ?? "";
+        Dictionary<string, LocalRecord> localItems = index.LocalScan.Items;
         if (localItems.Count > 0 && (localRoot.Length == 0 || NormalizeRoot(localRoot) != wsNorm))
         {
-            // Кэш относится к другой папке 730 — не применяем его к текущим картам.
-            localItems = new JsonObject();
+            // Кэш относится к другой папке 730 - не применяем его к текущим картам.
+            localItems = new Dictionary<string, LocalRecord>(StringComparer.Ordinal);
             localRoot = wsNorm;
         }
         else if (wsNorm.Length > 0 && localRoot.Length == 0)
@@ -887,32 +1003,407 @@ public static class Storage
         var localCache = new Dictionary<string, LocalRecord>(StringComparer.Ordinal);
         foreach (var pair in localItems)
         {
-            if (pair.Value is not JsonObject rawRecord)
+            var record = pair.Value;
+            if (record is null)
             {
                 continue;
             }
-            var pid = pair.Key;
-            var record = ParseLocalRecord(rawRecord, pid);
-            localCache[pid] = record;
-            if (!maps.TryGetValue(pid, out var map))
+            record.Pid = pair.Key;
+            record.VpkSkipped ??= new List<string>();
+            record.ScanErrors ??= new List<string>();
+            localCache[pair.Key] = record;
+            if (!state.Maps.TryGetValue(pair.Key, out var map))
             {
-                map = Core.NewMap(pid);
-                maps[pid] = map;
+                map = Core.NewMap(pair.Key);
+                state.Maps[pair.Key] = map;
+            }
+            if (string.IsNullOrWhiteSpace(map.LocalPath) && wsNorm.Length > 0 && pair.Key.All(char.IsDigit))
+            {
+                var canonicalRoot = PathStandard.NormalizeExisting(cfg.WorkshopPath);
+                map.LocalPath = PathStandard.Normalize(Path.Combine(canonicalRoot.Length > 0 ? canonicalRoot : wsNorm, pair.Key));
+                map.RawId = pair.Key;
+                map.Game = MapGames.Cs2;
+                map.LocalKind = "workshop";
             }
             Core.ApplyLocalRecord(map, record);
         }
+        state.LocalCache = localCache;
+        state.LocalRoot = localRoot;
 
-        return new AppState
+        // 6. Миграция старых cache-файлов: пишем канонические документы и индекс, затем удаляем старые файлы.
+        if (legacyRead)
         {
-            Config = cfg,
-            Maps = maps,
-            People = people,
-            Profiles = profiles,
-            Cloud = cloud,
-            SourceCatalogs = sourceCatalogs,
-            LocalCache = localCache,
-            LocalRoot = localRoot,
+            MigrateLegacyCaches(paths, state, issues);
+        }
+        return state;
+    }
+
+    // Документ профиля принадлежит карте из игрового/личного каталога, а не Workshop-папке.
+    private static bool IsGameLocalDocument(MapInfo info)
+    {
+        if (string.IsNullOrWhiteSpace(info.Id) || info.Id.All(char.IsDigit))
+        {
+            return false;
+        }
+        return MapGames.IsKnown(info.Game) &&
+               info.LocalKind is "core-bsp" or "core-vpk" or "bsp-file" or "vpk-file";
+    }
+
+    // Имена старых cache-файлов, которые после успешной миграции больше не читаются и не пишутся.
+    private static IEnumerable<string> LegacyCacheFiles(RuntimePaths paths)
+    {
+        yield return paths.CacheMaps;
+        yield return paths.CacheAuthors;
+        yield return paths.CacheCloud;
+        yield return paths.CacheLocal;
+        foreach (var code in new[] { "yandex", "web", "steam" })
+        {
+            yield return Path.Combine(paths.Cache, $"catalog_{code}.json");
+        }
+    }
+
+    /// <summary>
+    /// Читает старые метаданные (maps.json, authors.json, cloud.json, catalog_*.json, local_scan.json
+    /// и старые поля настроек) в новый AppState. Возвращает true, если хоть один старый источник найден.
+    /// </summary>
+    private static bool ReadLegacyCaches(RuntimePaths paths, JsonObject settings, AppState state, AppIndex index, List<string> issues)
+    {
+        bool any = false;
+        // 1. Старые метаданные карт: cache/maps.json, иначе поле maps в настройках.
+        JsonNode? mapsNode = ReadJson(paths.CacheMaps, null);
+        if (mapsNode is null)
+        {
+            mapsNode = settings["maps"];
+        }
+        if (mapsNode is JsonObject mapsRaw)
+        {
+            any = true;
+            foreach (var pair in mapsRaw)
+            {
+                if (pair.Value is not JsonObject rawMeta)
+                {
+                    continue;
+                }
+                string pid = pair.Key;
+                if (!state.Maps.TryGetValue(pid, out var m))
+                {
+                    m = Core.NewMap(pid);
+                    state.Maps[pid] = m;
+                }
+                bool modeFromType = !rawMeta.ContainsKey("mode") && rawMeta.ContainsKey("type");
+                var modeNode = modeFromType ? rawMeta["type"] : rawMeta["mode"];
+                foreach (var key in Core.MetaKeys)
+                {
+                    var node = key == "mode" ? modeNode : rawMeta[key];
+                    if (node is null)
+                    {
+                        continue;
+                    }
+                    switch (key)
+                    {
+                        case "title":
+                        {
+                            string value = TextOf(node, m.Title);
+                            if (m.Title.Length == 0 || m.Title.StartsWith("ID ", StringComparison.Ordinal)) m.Title = value;
+                            break;
+                        }
+                        case "preview_url": if (m.PreviewUrl.Length == 0) m.PreviewUrl = TextOf(node, ""); break;
+                        case "ws_updated": if (m.WsUpdated is null or 0) m.WsUpdated = NullableLongValue(node); break;
+                        case "ws_created": if (m.WsCreated is null or 0) m.WsCreated = NullableLongValue(node); break;
+                        case "ws_size": if (m.WsSize == 0 && TryLongValue(node, out var wsSize)) m.WsSize = wsSize; break;
+                        case "creator": if (m.Creator.Length == 0) m.Creator = TextOf(node, ""); break;
+                        case "author": if (m.Author.Length == 0) m.Author = TextOf(node, ""); break;
+                        case "coauthors": if (m.Coauthors.Count == 0) m.Coauthors = StringListValue(node); break;
+                        case "mode":
+                        {
+                            string value = modeFromType ? TextOf(node, "OTHER").ToUpperInvariant() : TextOf(node, "OTHER");
+                            string normalized = Core.NormalizeMode(value);
+                            if (m.Mode is "" or "OTHER")
+                            {
+                                m.Mode = normalized.Length > 0 ? normalized : "OTHER";
+                            }
+                            break;
+                        }
+                        case "tags": if (m.Tags.Length == 0) m.Tags = TextOf(node, ""); break;
+                        case "map_name": if (m.MapName.Length == 0) m.MapName = TextOf(node, ""); break;
+                        case "map_src": if (m.MapSrc.Length == 0) m.MapSrc = TextOf(node, ""); break;
+                        case "vpk_name": if (m.VpkName.Length == 0) m.VpkName = TextOf(node, ""); break;
+                        case "map_names": if (m.MapNames.Count == 0) m.MapNames = StringListValue(node); break;
+                        case "skyboxes": if (m.Skyboxes.Count == 0) m.Skyboxes = StringListValue(node); break;
+                        case "prefabs": if (m.Prefabs.Count == 0) m.Prefabs = StringListValue(node); break;
+                        case "fetched_at": if (m.FetchedAt == 0 && TryLongValue(node, out var fetchedAt)) m.FetchedAt = fetchedAt; break;
+                        case "problem": if (m.Problem.Length == 0) m.Problem = TextOf(node, ""); break;
+                        case "favorite": if (TruthyValue(node)) m.Favorite = true; break;
+                    }
+                }
+            }
+        }
+
+        // 2. Авторы и профили: cache/authors.json, иначе старые поля people/profiles в настройках.
+        JsonNode? authorsNode = ReadJson(paths.CacheAuthors, null);
+        if (authorsNode is null)
+        {
+            var peopleFallback = settings["people"] as JsonObject;
+            var profilesFallback = settings["profiles"] as JsonObject;
+            if (peopleFallback is not null || profilesFallback is not null)
+            {
+                authorsNode = new JsonObject
+                {
+                    ["people"] = peopleFallback?.DeepClone() ?? new JsonObject(),
+                    ["profiles"] = profilesFallback?.DeepClone() ?? new JsonObject(),
+                };
+            }
+        }
+        if (authorsNode is JsonObject authorsRaw)
+        {
+            any = true;
+            if (authorsRaw["people"] is JsonObject peopleRaw)
+            {
+                foreach (var pair in peopleRaw)
+                {
+                    if (pair.Value is not JsonObject personRaw)
+                    {
+                        continue;
+                    }
+                    index.People[pair.Key] = new PersonEntry
+                    {
+                        Author = TextOf(personRaw["author"]),
+                        Co = StringListValue(personRaw["co"]),
+                        Ts = TryLongValue(personRaw["ts"], out var ts) ? ts : 0,
+                        Manual = TruthyValue(personRaw["manual"]),
+                    };
+                }
+            }
+            if (authorsRaw["profiles"] is JsonObject profilesRaw)
+            {
+                foreach (var pair in profilesRaw)
+                {
+                    var text = OptionalText(pair.Value);
+                    if (text is not null)
+                    {
+                        index.Profiles[pair.Key] = text;
+                    }
+                }
+            }
+        }
+
+        // 3. Облачный каталог: cache/cloud.json, иначе старое поле cloud в настройках.
+        JsonNode? cloudNode = ReadJson(paths.CacheCloud, null);
+        if (cloudNode is null)
+        {
+            cloudNode = settings["cloud"];
+        }
+        if (cloudNode is JsonObject cloudRaw)
+        {
+            any = true;
+            foreach (var pair in cloudRaw)
+            {
+                if (pair.Value is JsonObject rawEntry)
+                {
+                    index.Cloud[pair.Key] = ParseCloudEntry(rawEntry);
+                }
+            }
+        }
+
+        // 4. Каталоги по источникам: cache/catalog_<источник>.json; при отсутствии - из cloud.json.
+        bool anyCatalogFile = false;
+        foreach (var code in new[] { "yandex", "web", "steam" })
+        {
+            var catalog = new Dictionary<string, CloudEntry>(StringComparer.Ordinal);
+            if (ReadJson(Path.Combine(paths.Cache, $"catalog_{code}.json"), null) is JsonObject catalogRaw)
+            {
+                any = true;
+                anyCatalogFile = true;
+                foreach (var pair in catalogRaw)
+                {
+                    if (pair.Value is JsonObject rawEntry)
+                    {
+                        catalog[pair.Key] = ParseCloudEntry(rawEntry);
+                    }
+                }
+            }
+            index.SourceCatalogs[code] = catalog;
+        }
+        _ = anyCatalogFile;
+        foreach (var (pid, entry) in index.Cloud)
+        {
+            string code = (entry.Source ?? "").Trim().ToLowerInvariant() switch
+            {
+                "yandex" => "yandex",
+                "web" => "web",
+                "steam" or "collection" => "steam",
+                _ => "",
+            };
+            if (code.Length > 0 && !index.SourceCatalogs[code].ContainsKey(pid))
+            {
+                index.SourceCatalogs[code][pid] = entry;
+            }
+        }
+
+        // 5. Локальный кэш Workshop: cache/local_scan.json.
+        JsonNode? localStoreNode = ReadJson(paths.CacheLocal, null);
+        if (localStoreNode is JsonObject localStore)
+        {
+            any = true;
+            string localRoot = "";
+            JsonObject localItems;
+            if (localStore["items"] is JsonObject itemsObject)
+            {
+                localRoot = TextOf(localStore["root"]);
+                localItems = itemsObject;
+            }
+            else
+            {
+                // Совместимость: старый формат без обёртки items.
+                localItems = localStore;
+            }
+            index.LocalScan = new IndexLocalScan { Root = localRoot };
+            foreach (var pair in localItems)
+            {
+                if (pair.Value is JsonObject rawRecord)
+                {
+                    index.LocalScan.Items[pair.Key] = ParseLocalRecord(rawRecord, pair.Key);
+                }
+            }
+        }
+        return any;
+    }
+
+    /// <summary>
+    /// Переносит прочитанные старые данные в канонические файлы. Старые cache-файлы и документы
+    /// с прежним именем удаляются только после успешной записи всех новых документов и индекса.
+    /// </summary>
+    private static void MigrateLegacyCaches(RuntimePaths paths, AppState state, List<string> issues)
+    {
+        bool allMapsOk = true;
+        foreach (var map in state.Maps.Values)
+        {
+            if (map is null)
+            {
+                continue;
+            }
+            if (!SaveMapInfo(map, paths))
+            {
+                allMapsOk = false;
+                issues.Add($"Не удалось перенести метаданные карты {map.Id}: {map.InfoError}");
+            }
+        }
+        if (!allMapsOk)
+        {
+            issues.Add("Миграция метаданных не завершена: старые файлы кэша сохранены до следующей попытки.");
+            return;
+        }
+        if (!WriteIndex(paths, state, out string indexError))
+        {
+            issues.Add($"Не удалось записать index.json: {indexError}. Старые файлы кэша сохранены.");
+            return;
+        }
+        // Все новые данные на диске: удаляем старые cache-файлы метаданных (бинарные превью остаются).
+        foreach (var legacyFile in LegacyCacheFiles(paths).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (File.Exists(legacyFile))
+                {
+                    File.Delete(legacyFile);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                issues.Add($"Не удалось удалить старый файл кэша {legacyFile}: {error.Message}");
+            }
+        }
+        // Документы профиля с прежним именем без игры: удаляем только если новый документ на месте.
+        var canonicalNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var map in state.Maps.Values)
+        {
+            if (map is not null && !string.IsNullOrWhiteSpace(map.Id))
+            {
+                canonicalNames.Add(Path.GetFileName(GameMapLibrary.InfoPath(map, paths.Base)));
+            }
+        }
+        try
+        {
+            if (Directory.Exists(paths.MapsDir))
+            {
+                foreach (var file in Directory.EnumerateFiles(paths.MapsDir, "niceslop_info_*", SearchOption.TopDirectoryOnly))
+                {
+                    string name = Path.GetFileName(file);
+                    if (canonicalNames.Contains(name))
+                    {
+                        continue;
+                    }
+                    var info = GameMapLibrary.ReadInfo(file);
+                    if (info is null || string.IsNullOrWhiteSpace(info.Id))
+                    {
+                        continue;
+                    }
+                    string expected = GameMapLibrary.InfoFileName(info.Id);
+                    if (canonicalNames.Contains(expected) && File.Exists(Path.Combine(paths.MapsDir, expected)))
+                    {
+                        File.Delete(file);
+                    }
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            issues.Add($"Не удалось удалить старые документы карт в профиле: {error.Message}");
+        }
+    }
+
+    // Записывает единый индекс index.json; ошибка возвращается в error.
+    private static bool WriteIndex(RuntimePaths paths, AppState state, out string error)
+    {
+        var index = new AppIndex
+        {
+            Version = 1,
+            People = state.People ?? new Dictionary<string, PersonEntry>(),
+            Profiles = state.Profiles ?? new Dictionary<string, string>(),
+            Cloud = state.Cloud ?? new Dictionary<string, CloudEntry>(),
+            SourceCatalogs = state.SourceCatalogs ?? new Dictionary<string, Dictionary<string, CloudEntry>>(),
+            LocalScan = new IndexLocalScan
+            {
+                Root = state.LocalRoot ?? "",
+                Items = state.LocalCache ?? new Dictionary<string, LocalRecord>(),
+            },
+            VpkProbes = state.VpkProbes ?? new Dictionary<string, VpkProbeCache>(),
         };
+        foreach (var code in new[] { "yandex", "web", "steam" })
+        {
+            if (!index.SourceCatalogs.ContainsKey(code))
+            {
+                index.SourceCatalogs[code] = new Dictionary<string, CloudEntry>();
+            }
+        }
+        return TryWriteJson(paths.Index, index, out error);
+    }
+
+    // Записывает индекс из снимка состояния (фоновое сохранение).
+    private static bool WriteIndex(RuntimePaths paths, StateSnapshot snapshot, out string error)
+    {
+        var index = new AppIndex
+        {
+            Version = 1,
+            People = snapshot.People ?? new Dictionary<string, PersonEntry>(),
+            Profiles = snapshot.Profiles ?? new Dictionary<string, string>(),
+            Cloud = snapshot.Cloud ?? new Dictionary<string, CloudEntry>(),
+            SourceCatalogs = snapshot.SourceCatalogs ?? new Dictionary<string, Dictionary<string, CloudEntry>>(),
+            LocalScan = new IndexLocalScan
+            {
+                Root = snapshot.LocalRoot ?? "",
+                Items = snapshot.LocalCache ?? new Dictionary<string, LocalRecord>(),
+            },
+            VpkProbes = snapshot.VpkProbes ?? new Dictionary<string, VpkProbeCache>(),
+        };
+        foreach (var code in new[] { "yandex", "web", "steam" })
+        {
+            if (!index.SourceCatalogs.ContainsKey(code))
+            {
+                index.SourceCatalogs[code] = new Dictionary<string, CloudEntry>();
+            }
+        }
+        return TryWriteJson(paths.Index, index, out error);
     }
 
     // Строит JSON-объект карты только из META_KEYS в их каноническом порядке (null-значения сохраняются).
@@ -962,74 +1453,87 @@ public static class Storage
     }
 
     /// <summary>
-    /// Сохраняет снимок состояния пофайлово и атомарно. Порядок: settings.json (если Config не
-    /// null и writeConfig), authors.json, cloud.json, local_scan.json, maps.json (последним).
-    /// В maps.json попадают только META_KEYS; облако и локальные поля — в свои файлы.
-    /// Возвращает true, только если все записи удались.
+    /// Сохраняет снимок состояния пофайлово и атомарно: settings.json (если Config не null и
+    /// writeConfig разрешена), index.json и maps/niceslop_info_&lt;id&gt; для каждой карты.
+    /// Старые cache/*.json больше не пишутся и удаляются после успешной записи канонических данных.
+    /// Возвращает true, только если все записи удались; причины сбоев добавляются в errors.
     /// </summary>
-    public static bool SaveSnapshot(RuntimePaths paths, StateSnapshot snapshot, bool writeConfig = true)
+    public static bool SaveSnapshot(RuntimePaths paths, StateSnapshot snapshot, bool writeConfig = true, List<string>? errors = null)
     {
         if (snapshot is null)
         {
             return false;
         }
+        errors ??= new List<string>();
         var ok = true;
-        // 1. Настройки — только если они есть в снимке и запись разрешена.
+        // 1. Настройки - только если они есть в снимке и запись разрешена.
         if (snapshot.Config is not null && writeConfig)
         {
-            var cfg = ConfigDocument.Normalize(snapshot.Config);
-            var document = ConfigDocument.Build(cfg, cfg.Language);
-            ok = WriteJson(paths.Config, document) && ok;
-        }
-        // 2. Авторы и профили.
-        var authors = new JsonObject
-        {
-            ["people"] = JsonSerializer.SerializeToNode(snapshot.People ?? new Dictionary<string, PersonEntry>(), WriteOptions) ?? new JsonObject(),
-            ["profiles"] = JsonSerializer.SerializeToNode(snapshot.Profiles ?? new Dictionary<string, string>(), WriteOptions) ?? new JsonObject(),
-        };
-        ok = WriteJson(paths.CacheAuthors, authors) && ok;
-        // 3. Облачный каталог (необязательные null-поля опускаются атрибутами CloudEntry).
-        var cloudNode = JsonSerializer.SerializeToNode(snapshot.Cloud ?? new Dictionary<string, CloudEntry>(), WriteOptions) ?? new JsonObject();
-        ok = WriteJson(paths.CacheCloud, cloudNode) && ok;
-        // 3b. Каталоги по источникам (отдельный файл на каждый источник).
-        if (snapshot.SourceCatalogs is not null)
-        {
-            foreach (var (code, catalog) in snapshot.SourceCatalogs)
+            try
             {
-                if (code is not ("yandex" or "web" or "steam"))
+                var cfg = ConfigDocument.Normalize(snapshot.Config);
+                var document = ConfigDocument.Build(cfg, cfg.Language);
+                if (!TryWriteJson(paths.Config, document, out string configError))
+                {
+                    ok = false;
+                    errors.Add("settings.json: " + configError);
+                }
+            }
+            catch (Exception error)
+            {
+                ok = false;
+                errors.Add("settings.json: " + error.Message);
+            }
+        }
+        // 2. Единый индекс: авторы, профили, каталоги источников, локальный кэш и кэш VPK.
+        bool indexOk = WriteIndex(paths, snapshot, out string indexError);
+        if (!indexOk)
+        {
+            ok = false;
+            errors.Add("index.json: " + indexError);
+        }
+        // 3. Канонические документы всех карт (и установленных, и каталожных) в профиле приложения.
+        bool mapsOk = true;
+        if (snapshot.Maps is not null)
+        {
+            foreach (var map in snapshot.Maps.Values)
+            {
+                if (map is null || string.IsNullOrWhiteSpace(map.Id))
                 {
                     continue;
                 }
-                var catalogNode = JsonSerializer.SerializeToNode(catalog ?? new Dictionary<string, CloudEntry>(), WriteOptions) ?? new JsonObject();
-                ok = WriteJson(Path.Combine(paths.Cache, $"catalog_{code}.json"), catalogNode) && ok;
-            }
-        }
-        // 4. Локальный кэш: обёртка root/items; Reused не сериализуется.
-        var localItemsNode = JsonSerializer.SerializeToNode(snapshot.LocalCache ?? new Dictionary<string, LocalRecord>(), WriteOptions) ?? new JsonObject();
-        var local = new JsonObject
-        {
-            ["root"] = snapshot.LocalRoot ?? "",
-            ["items"] = localItemsNode,
-        };
-        ok = WriteJson(paths.CacheLocal, local) && ok;
-        // 5. Карты — последними (самый большой файл), только метаданные.
-        var mapsDoc = new JsonObject();
-        if (snapshot.Maps is not null)
-        {
-            foreach (var pair in snapshot.Maps)
-            {
-                if (pair.Value is not null)
+                if (!SaveMapInfo(map, paths))
                 {
-                    mapsDoc[pair.Key] = MapMetaNode(pair.Value);
+                    mapsOk = false;
+                    ok = false;
+                    errors.Add(map.InfoError.Length > 0 ? map.InfoError : $"niceslop_info {map.Id}: ошибка записи");
                 }
             }
         }
-        ok = WriteJson(paths.CacheMaps, mapsDoc) && ok;
+        // 4. Старые разрозненные файлы метаданных удаляются только после успешной записи новых.
+        if (indexOk && mapsOk)
+        {
+            foreach (var legacyFile in LegacyCacheFiles(paths).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    if (File.Exists(legacyFile))
+                    {
+                        File.Delete(legacyFile);
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                {
+                    ok = false;
+                    errors.Add($"старый файл кэша {Path.GetFileName(legacyFile)}: {error.Message}");
+                }
+            }
+        }
         return ok;
     }
 
     /// <summary>
-    /// Нормализованный корень (полный путь, на Windows — нижний регистр), как normcase/normpath/
+    /// Нормализованный корень (полный путь, на Windows - нижний регистр), как normcase/normpath/
     /// abspath в старом коде. Пустая/пробельная строка -> "". При ошибке пути возвращается trim-текст.
     /// </summary>
     public static string NormalizeRoot(string? path)
@@ -1039,28 +1543,19 @@ public static class Storage
         {
             return "";
         }
-        try
-        {
-            // normpath снимает завершающий разделитель (кроме корня диска), затем normcase на Windows
-            // приводит путь к нижнему регистру — повторяем это для стабильного сравнения корней.
-            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(text));
-            return OperatingSystem.IsWindows() ? full.ToLowerInvariant() : full;
-        }
-        catch (Exception)
-        {
-            return text;
-        }
+        // Наружу это только ключ сравнения; для показа используется PathStandard.Normalize.
+        return PathStandard.Key(text);
     }
 
     // ------------------------------------------------------------------ геометрия окон
 
-    // Win32 GetSystemMetrics: индексы 76–79 — виртуальный экран (все мониторы): left, top, width, height.
+    // Win32 GetSystemMetrics: индексы 76-79 - виртуальный экран (все мониторы): left, top, width, height.
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);
 
     /// <summary>
     /// Прямоугольник виртуального рабочего стола (все подключённые мониторы) через GetSystemMetrics;
-    /// при недоступности API/не-Windows — запасной вариант 0,0,1920,1080.
+    /// при недоступности API/не-Windows - запасной вариант 0,0,1920,1080.
     /// </summary>
     public static Rectangle DesktopBounds()
     {
@@ -1081,14 +1576,14 @@ public static class Storage
         }
         catch (Exception)
         {
-            // Не удалось узнать размеры экрана — используем запасные.
+            // Не удалось узнать размеры экрана - используем запасные.
         }
         return new Rectangle(0, 0, 1920, 1080);
     }
 
     /// <summary>
     /// Зажимает прямоугольник окна внутрь bounds: размер не больше доступной области (минимум 1),
-    /// позиция — так, чтобы окно целиком помещалось. Возвращает (x, y, width, height).
+    /// позиция - так, чтобы окно целиком помещалось. Возвращает (x, y, width, height).
     /// </summary>
     public static Rectangle ClampWindowRect(int x, int y, int width, int height, Rectangle bounds)
     {
@@ -1120,7 +1615,7 @@ public static class Storage
     /// Удаляет временные копии карт, оставшиеся в &lt;Base&gt;/downloads/steam/.../content/730.
     /// Перед удалением каждая карта проверяется: она должна уже быть установлена в выбранной
     /// папке 730 и читаться как карта (InspectFolder с force). При любой неудачной проверке не
-    /// удаляется ничего — только возвращается причина. Удаляются лишь пустые служебные папки;
+    /// удаляется ничего - только возвращается причина. Удаляются лишь пустые служебные папки;
     /// посторонние файлы остаются. Это логика старой очистки, но только в новом каталоге данных.
     /// </summary>
     public static OldDownloadsCleanupReport CleanupOldDownloads(RuntimePaths paths, string? workshopPath, Action<string>? log = null)
@@ -1131,7 +1626,7 @@ public static class Storage
         {
             if (!Directory.Exists(old))
             {
-                // Папки нет (или это файл) — если файла тоже нет, очищать нечего.
+                // Папки нет (или это файл) - если файла тоже нет, очищать нечего.
                 if (File.Exists(old))
                 {
                     report.Ok = false;
@@ -1189,7 +1684,7 @@ public static class Storage
                     string reason;
                     try
                     {
-                        record = Core.InspectFolder(installed, name, force: true);
+                        record = Core.InspectFolder(installed, name, force: true, metaBase: paths.Base);
                         reason = $"{name}: map files are unreadable";
                     }
                     catch (Exception error)
@@ -1206,7 +1701,7 @@ public static class Storage
                     }
                     report.Checked++;
                 }
-                // 2. Все проверки прошли — удаляем только проверенные временные копии карт.
+                // 2. Все проверки прошли - удаляем только проверенные временные копии карт.
                 foreach (var pidDir in pidDirs)
                 {
                     Directory.Delete(pidDir, recursive: true);
@@ -1240,7 +1735,7 @@ public static class Storage
                 }
                 catch (Exception)
                 {
-                    // Папка не пуста/занята — оставляем.
+                    // Папка не пуста/занята - оставляем.
                 }
             }
             report.Removed = !Directory.Exists(old);

@@ -43,6 +43,9 @@ public sealed class VpkScanInfo
 
     // Пояснения о пропущенных/нечитаемых вложениях.
     public List<string> VpkSkipped { get; set; } = new();
+
+    // Ошибки чтения папки или VPK (занятый, повреждённый, нет доступа).
+    public List<string> Errors { get; set; } = new();
 }
 
 /// <summary>
@@ -54,7 +57,7 @@ public static class Core
 {
     /// <summary>
     /// Вложенный псевдоним сведений о приложении: позволяет писать Core.AppInfo.* там, где
-    /// имя Core в файле — это статический класс ядра (например, через псевдоним using Core = ...).
+    /// имя Core в файле - это статический класс ядра (например, через псевдоним using Core = ...).
     /// Значения те же, что у верхнеуровневого AppInfo (Version.cs).
     /// </summary>
     public static class AppInfo
@@ -78,8 +81,9 @@ public static class Core
         public const string HomeEnvVar = global::NiceSlop.Core.AppInfo.HomeEnvVar;
     }
 
-    // Допустимые режимы: ALL используется только как фильтр, у карты — ZE/ZM/MG/OTHER.
-    public static readonly string[] Modes = { "ALL", "ZE", "ZM", "MG", "OTHER" };
+    // Допустимые режимы: ALL только фильтр; остальные могут быть у карты.
+    // KZ и BHOP объединены в KZ_BHOP, MG и COOP - в MG_COOP.
+    public static readonly string[] Modes = { "ALL", "ZE", "ZM", "MG_COOP", "SURF", "KZ_BHOP", "OTHER" };
 
     // Порядок режимов для сортировки/отображения.
     public static readonly IReadOnlyDictionary<string, int> ModeOrder = new Dictionary<string, int>(StringComparer.Ordinal)
@@ -87,9 +91,52 @@ public static class Core
         ["ALL"] = 0,
         ["ZE"] = 1,
         ["ZM"] = 2,
-        ["MG"] = 3,
-        ["OTHER"] = 4,
+        ["MG_COOP"] = 3,
+        ["SURF"] = 4,
+        ["KZ_BHOP"] = 5,
+        ["OTHER"] = 6,
     };
+
+    public static bool IsMode(string? mode) => mode is not null && Array.IndexOf(Modes, mode) > 0;
+
+    // Старые ключи объединённых режимов: только для чтения и миграции.
+    private static readonly Dictionary<string, string> LegacyModes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["MG"] = "MG_COOP",
+        ["COOP"] = "MG_COOP",
+        ["KZ"] = "KZ_BHOP",
+        ["BHOP"] = "KZ_BHOP",
+    };
+
+    /// <summary>
+    /// Приводит ключ режима к рабочему виду: старые KZ/BHOP/MG/COOP читаются как
+    /// KZ_BHOP/MG_COOP. Возвращает пустую строку для неизвестного режима или ALL.
+    /// </summary>
+    public static string NormalizeMode(string? raw)
+    {
+        var text = (raw ?? "").Trim().ToUpperInvariant();
+        if (text.Length == 0 || text == "ALL")
+        {
+            return "";
+        }
+        if (LegacyModes.TryGetValue(text, out var migrated))
+        {
+            return migrated;
+        }
+        return Array.IndexOf(Modes, text) > 0 ? text : "";
+    }
+
+    /// <summary>Ключ фильтра режима: старые значения мигрируют, неизвестные дают ALL.</summary>
+    public static string NormalizeModeFilter(string? raw)
+    {
+        var text = (raw ?? "").Trim().ToUpperInvariant();
+        if (text.Length == 0 || text == "ALL")
+        {
+            return "ALL";
+        }
+        var mode = NormalizeMode(text);
+        return mode.Length > 0 ? mode : "ALL";
+    }
 
     // Поля метаданных, которые хранятся в maps.json (порядок важен для читаемости файла).
     public static readonly string[] MetaKeys =
@@ -110,25 +157,25 @@ public static class Core
     // Сигнатура VPK ("VPK\x34\x12" в little-endian).
     public const uint VpkSig = 0x55AA1234;
 
-    // Индекс встроенных данных в VPK: 0x7FFF — данные после дерева в этом же файле.
+    // Индекс встроенных данных в VPK: 0x7FFF - данные после дерева в этом же файле.
     public const ushort VpkEmbedFirst = 0x7FFF;
 
-    // Второе значение, которое старый код считал признаком встроенных данных (в 16-битном поле — 0xFFFF).
+    // Второе значение, которое старый код считал признаком встроенных данных (в 16-битном поле - 0xFFFF).
     public const uint VpkEmbedLast = 0xFFFFFFFF;
 
     // Ограничение на объём читаемых данных вложений (6 МБ), как VPK_CAP.
     public const int VpkCap = 6 * 1024 * 1024;
 
-    // Версия формата кэша сканирования: v5 — map_names/prefabs вместо старых bsps.
-    public const int ScanVersion = 5;
+    // Версия формата кэша сканирования: v6 - добавлены настоящие ошибки чтения ScanErrors.
+    public const int ScanVersion = 6;
 
-    // Имя маркера, который приложение пишет рядом с установленной картой. Старые маркеры не читаются.
-    public const string MapInfoName = "niceslop_info.json";
+    // Старый общий маркер v1.0/v1.1: только читается для миграции в niceslop_info_<id>.
+    public const string LegacyMapInfoName = "niceslop_info.json";
 
     // Максимально допустимая глубина вложенности VPK при сканировании.
     private const int MaxVpkDepth = 10;
 
-    // Максимальный допустимый размер дерева VPK (128 МБ) — защита от мусорных заголовков.
+    // Максимальный допустимый размер дерева VPK (128 МБ) - защита от мусорных заголовков.
     private const int MaxVpkTreeLength = 128 * 1024 * 1024;
 
     // ------------------------------------------------------------------ базовые данные карты
@@ -168,7 +215,15 @@ public static class Core
             DlWsTs = null,
             DownloadSource = "",
             VpkSkipped = new List<string>(),
+            ScanErrors = new List<string>(),
             Cloud = null,
+            Game = "",
+            LocalKind = "",
+            LocalPath = "",
+            RawId = "",
+            Builtin = false,
+            InfoVersion = 0,
+            InfoBacked = false,
         };
     }
 
@@ -192,11 +247,13 @@ public static class Core
             VpkName = record.VpkName ?? "",
             HasVpk = record.HasVpk,
             LocalTs = record.LocalTs,
+            VersionTs = record.VersionTs,
             LocalSrc = record.LocalSrc ?? "",
             DlWsTs = record.DlWsTs,
             DownloadSource = record.DownloadSource ?? "",
             ScanVersion = record.ScanVersion,
             VpkSkipped = (record.VpkSkipped ?? new List<string>()).ToList(),
+            ScanErrors = (record.ScanErrors ?? new List<string>()).ToList(),
             Reused = false,
         };
     }
@@ -235,7 +292,7 @@ public static class Core
         {
             if (number < 1024 || unit == "TB")
             {
-                // Байты показываем целыми, остальное — с одним знаком после точки.
+                // Байты показываем целыми, остальное - с одним знаком после точки.
                 return unit == "B"
                     ? number.ToString("F0", CultureInfo.InvariantCulture) + " B"
                     : number.ToString("F1", CultureInfo.InvariantCulture) + " " + unit;
@@ -352,58 +409,80 @@ public static class Core
     }
 
     /// <summary>
-    /// Режим карты по именам: сначала префикс ze_/zm_/mg_ у любого имени, затем ключевые слова
-    /// (zombie escape, zombie mod, minigame и т.п.) в общей строке; иначе OTHER.
+    /// Режим карты по именам: сначала приоритетный префикс ze_/zm_/mg_/coop_/kz_/surf_/bhop_,
+    /// затем ключевые слова в общей строке; иначе OTHER. ZE и ZM имеют приоритет над
+    /// остальными режимами; KZ/BHOP дают KZ_BHOP, MG/COOP - MG_COOP.
     /// </summary>
     public static string ModeOf(params string?[] names)
     {
         names ??= Array.Empty<string?>();
-        // 1. Явный префикс имени (ze_..., zm-..., mg_...).
-        foreach (var name in names)
+        var lower = names.Where(name => !string.IsNullOrEmpty(name)).Select(name => name!.ToLowerInvariant()).ToList();
+        // 1. ZE и ZM важнее остальных режимов: их явный префикс ищем во всех именах,
+        // даже если раньше встретился surf_/mg_/kz_/bhop_. Например, ze_surf_froyo - это ZE.
+        foreach (var name in lower)
         {
-            if (string.IsNullOrEmpty(name))
-            {
-                continue;
-            }
-            var match = Regex.Match(name.ToLowerInvariant(), @"^(ze|zm|mg)[_\-]");
+            var match = Regex.Match(name, @"^(ze|zm)[_\-]");
             if (match.Success)
             {
-                return match.Groups[1].Value.ToUpperInvariant();
+                return match.Groups[1].Value == "ze" ? "ZE" : "ZM";
             }
         }
-        // 2. Ключевые слова в склеенной строке.
-        var joined = string.Join(" ", names.Where(name => !string.IsNullOrEmpty(name)).Select(name => name!.ToLowerInvariant()));
-        if (joined.Contains("zombie escape", StringComparison.Ordinal) || joined.Contains("zombies escape", StringComparison.Ordinal))
+        var joined = string.Join(" ", lower);
+        // Подчёркивания и дефисы в именах файлов считаем разделителями слов:
+        // surf_zombie_escape содержит слова zombie escape и должен быть ZE.
+        var words = Regex.Replace(joined, @"[_\-]+", " ");
+        if (words.Contains("zombie escape", StringComparison.Ordinal) || words.Contains("zombies escape", StringComparison.Ordinal))
         {
             return "ZE";
         }
-        if (joined.Contains("zombie mod", StringComparison.Ordinal) || joined.Contains("zombie survival", StringComparison.Ordinal))
+        if (words.Contains("zombie mod", StringComparison.Ordinal) || words.Contains("zombie survival", StringComparison.Ordinal))
         {
             return "ZM";
         }
-        if (joined.Contains("minigame", StringComparison.Ordinal) || joined.Contains("mini game", StringComparison.Ordinal) || joined.Contains("mini-game", StringComparison.Ordinal))
+        // 2. Остальные явные префиксы имени: первый встретившийся задаёт режим.
+        foreach (var name in lower)
         {
-            return "MG";
+            var match = Regex.Match(name, @"^(mg|coop|kz|surf|bhop|bunnyhop)[_\-]");
+            if (match.Success)
+            {
+                return match.Groups[1].Value switch
+                {
+                    "mg" or "coop" => "MG_COOP",
+                    "kz" or "bhop" or "bunnyhop" => "KZ_BHOP",
+                    var value => value.ToUpperInvariant(),
+                };
+            }
+        }
+        // 3. Ключевые слова в склеенной строке. ZE/ZM уже проверены выше и сюда не попадут.
+        // MG и COOP объединены: minigame, mini game, co-op, cooperative, coop mode.
+        if (joined.Contains("minigame", StringComparison.Ordinal) || joined.Contains("mini game", StringComparison.Ordinal) ||
+            joined.Contains("mini-game", StringComparison.Ordinal) || joined.Contains("co-op", StringComparison.Ordinal) ||
+            joined.Contains("cooperative", StringComparison.Ordinal) || joined.Contains("coop mode", StringComparison.Ordinal))
+        {
+            return "MG_COOP";
+        }
+        // KZ и BHOP объединены: kreedz, bhop, bunnyhop, bunny hop.
+        if (Regex.IsMatch(joined, @"(?<![a-z])kz(?![a-z])") || joined.Contains("kreedz", StringComparison.Ordinal) ||
+            Regex.IsMatch(joined, @"(?<![a-z])(?:bhop|bunnyhop|bunny[\s-]?hop)(?![a-z])"))
+        {
+            return "KZ_BHOP";
+        }
+        if (Regex.IsMatch(joined, @"(?<![a-z])surf(?![a-z])"))
+        {
+            return "SURF";
         }
         return "OTHER";
     }
 
     /// <summary>
-    /// Пересчитывает режим карты: map_name -> title+tags -> vpk_name. Ручной режим не хранится —
+    /// Пересчитывает режим карты: map_name -> title+tags -> vpk_name. Ручной режим не хранится -
     /// он всегда выводится из имён (как recompute_mode в старом коде).
     /// </summary>
     public static void RecomputeMode(MapInfo m)
     {
-        var mode = ModeOf(m.MapName);
-        if (mode == "OTHER")
-        {
-            mode = ModeOf(m.Title, m.Tags);
-        }
-        if (mode == "OTHER")
-        {
-            mode = ModeOf(m.VpkName);
-        }
-        m.Mode = mode;
+        // Все поля режима проверяются совместно, чтобы ZE/ZM из названия или тега
+        // не терялись, если внутреннее имя начинается, например, с surf_.
+        m.Mode = ModeOf(m.MapName, m.Title, m.Tags, m.VpkName);
     }
 
     /// <summary>
@@ -434,6 +513,30 @@ public static class Core
         {
             return "update";
         }
+        if (m.InfoBacked && m.Cloud is null)
+        {
+            return "local";
+        }
+        if (m.InfoBacked && m.Cloud is { } remote)
+        {
+            // Для локально установленной карты из веб-каталога сравниваем дату файла и размер архива.
+            if (remote.Modified is > 0 && m.LocalTs is { } localTime && localTime >= remote.Modified.Value - 60)
+            {
+                return "ok";
+            }
+            if (remote.Size > 0 && m.LocalSize > 0)
+            {
+                long tolerance = Math.Max(tolMin, (long)(remote.Size * tolPct / 100.0));
+                if (Math.Abs(m.LocalSize - remote.Size) <= tolerance)
+                {
+                    return "ok";
+                }
+            }
+            if (remote.Modified is > 0)
+            {
+                return "update";
+            }
+        }
         if (IsUnverified(m))
         {
             return "unverified";
@@ -446,7 +549,7 @@ public static class Core
         {
             return "ok";
         }
-        // Скачанная версия или локальная дата не старше ws_updated (с запасом 60 c) — актуальна.
+        // Скачанная версия или локальная дата не старше ws_updated (с запасом 60 c) - актуальна.
         if (downloaded.HasValue && downloaded.Value >= ws.Value - 60)
         {
             return "ok";
@@ -511,10 +614,10 @@ public static class Core
     }
 
     /// <summary>
-    /// Фильтрует и сортирует карты для списка/группы. Все списки (и «Все карты», и «Избранное»)
+    /// Фильтрует и сортирует карты для списка/группы. Все списки (и "Все карты", и "Избранное")
     /// сортируются строго по числовому Steam ID по возрастанию; нечисловые ID идут после,
     /// отсортированные как строки; равные ключи сохраняют исходный порядок (сортировка стабильна).
-    /// onlyIds ограничивает набор (группа); null — без ограничения, пустая коллекция — пустой результат.
+    /// onlyIds ограничивает набор (группа); null - без ограничения, пустая коллекция - пустой результат.
     /// </summary>
     public static List<MapInfo> FilterAndSort(IEnumerable<MapInfo>? maps, string modeFilter, string? query,
         bool favoritesOnly = false, IEnumerable<string>? onlyIds = null)
@@ -524,7 +627,7 @@ public static class Core
         {
             return result;
         }
-        // Ограничение по ID: null — без ограничения; иначе множество допустимых ID.
+        // Ограничение по ID: null - без ограничения; иначе множество допустимых ID.
         HashSet<string>? allowed = null;
         if (onlyIds is not null)
         {
@@ -589,7 +692,7 @@ public static class Core
     }
 
     /// <summary>
-    /// Номера страниц для пагинации: для небольших списков — все страницы, иначе окно вокруг
+    /// Номера страниц для пагинации: для небольших списков - все страницы, иначе окно вокруг
     /// текущей с многоточиями (null). Текущая страница зажимается в [1, total]; total >= 1.
     /// </summary>
     public static List<int?> PageNumbers(int current, int total)
@@ -615,7 +718,7 @@ public static class Core
                 pages.Add(page);
             }
         }
-        // У конца — последние четыре.
+        // У конца - последние четыре.
         if (current >= total - 2)
         {
             for (var page = total - 3; page <= total; page++)
@@ -664,7 +767,7 @@ public static class Core
         {
             return root;
         }
-        // Стек вложенных словарей; верхний — текущий блок.
+        // Стек вложенных словарей; верхний - текущий блок.
         var stack = new Stack<Dictionary<string, object?>>();
         stack.Push(root);
         string? key = null;
@@ -715,7 +818,7 @@ public static class Core
         return token;
     }
 
-    // Превращает значение (строку/число/узел JSON) в текст для проверки «цифр»; null для неподходящих типов.
+    // Превращает значение (строку/число/узел JSON) в текст для проверки "цифр"; null для неподходящих типов.
     private static string? KvDigitText(object? value)
     {
         switch (value)
@@ -738,7 +841,7 @@ public static class Core
                 {
                     return l >= 0 ? l.ToString(CultureInfo.InvariantCulture) : null;
                 }
-                // Дробные числа не считаются «цифрами» (isdigit у float в Python не проходит).
+                // Дробные числа не считаются "цифрами" (isdigit у float в Python не проходит).
                 return null;
             case JsonElement element:
                 // KvTime принимает и JsonElement (например, из JsonDocument): строки и целые числа.
@@ -819,7 +922,7 @@ public static class Core
         }
     }
 
-    // Проверяет одну пару ключ/значение: ключ содержит "time", значение — целое из 10 цифр в диапазоне
+    // Проверяет одну пару ключ/значение: ключ содержит "time", значение - целое из 10 цифр в диапазоне
     // 1_000_000_000 < n < 2_500_000_000; сохраняет первое вхождение для каждого ключа.
     private static void ConsiderKvTime(string key, object? value, Dictionary<string, long> found)
     {
@@ -855,7 +958,7 @@ public static class Core
     /// Ищет в дереве (словари из ParseKv, JsonObject/JsonArray, JsonElement, любые IDictionary)
     /// временную метку: ключ со словом "time" и числом в диапазоне 1e9..2.5e9. Приоритет:
     /// time_updated, timeupdated, time_published, timepublished, time_created, timecreated;
-    /// иначе — первая найденная. Нет меток — null.
+    /// иначе - первая найденная. Нет меток - null.
     /// </summary>
     public static long? KvTime(object? obj)
     {
@@ -869,7 +972,7 @@ public static class Core
                 return value;
             }
         }
-        // Затем — любую найденную метку (порядок вставки сохраняется в Dictionary).
+        // Затем - любую найденную метку (порядок вставки сохраняется в Dictionary).
         foreach (var value in found.Values)
         {
             return value;
@@ -878,21 +981,52 @@ public static class Core
     }
 
     /// <summary>
-    /// Читает маркер niceslop_info.json из папки карты. Отсутствующий, нечитаемый или
-    /// не-объектный файл даёт пустой объект; старые маркеры с другим именем не читаются.
+    /// Читает маркер из папки карты. Новый файл называется niceslop_info_&lt;id&gt;;
+    /// для старых установок допускается чтение niceslop_info.json.
     /// </summary>
-    public static JsonObject ReadMarker(string folder)
+    public static JsonObject ReadMarker(string folder, string? rawId = null)
     {
         try
         {
-            var path = Path.Combine(folder, MapInfoName);
+            rawId ??= Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (rawId.StartsWith(".tmp_", StringComparison.OrdinalIgnoreCase))
+            {
+                rawId = rawId[5..];
+            }
+            var modern = Path.Combine(folder, GameMapLibrary.InfoFileName(rawId));
+            if (File.Exists(modern))
+            {
+                return Storage.ReadJson(modern, null) as JsonObject ?? new JsonObject();
+            }
             // Storage.ReadJson сам глотает ошибки чтения/JSON и возвращает fallback.
-            return Storage.ReadJson(path, null) as JsonObject ?? new JsonObject();
+            return Storage.ReadJson(Path.Combine(folder, LegacyMapInfoName), null) as JsonObject ?? new JsonObject();
         }
         catch (Exception)
         {
             return new JsonObject();
         }
+    }
+
+    // Источник установки из полей маркера: явный download_source, иначе method/source.
+    // Нужен и для старых маркеров, и для канонического документа профиля.
+    private static string MarkerSource(string? explicitSource, string? method = null, string? sourceUrl = null)
+    {
+        var value = (explicitSource ?? "").Trim().ToLowerInvariant();
+        if (value is "yandex" or "web" or "steam" or "manual" or "external")
+        {
+            return value;
+        }
+        var markerMethod = (method ?? "").ToLowerInvariant();
+        var markerUrl = (sourceUrl ?? "").Trim().ToLowerInvariant();
+        if (markerMethod.Contains("steamcmd", StringComparison.Ordinal) || markerUrl == "steam")
+        {
+            return "steam";
+        }
+        if (markerUrl.StartsWith("http://", StringComparison.Ordinal) || markerUrl.StartsWith("https://", StringComparison.Ordinal))
+        {
+            return "external";
+        }
+        return "";
     }
 
     // Текст JSON-значения (строка/число/bool) для полей маркера; объекты/массивы -> "".
@@ -977,9 +1111,10 @@ public static class Core
     /// <summary>
     /// Определяет локальную версию карты и источник. Порядок: publish_data.txt (JSON или
     /// KeyValues, затем regex) -> маркер (version_ts) -> mtime publish_data.txt -> ACF ->
-    /// максимальный mtime VPK верхнего уровня. Ничего не найдено — (null, "").
+    /// максимальный mtime VPK верхнего уровня. Ничего не найдено - (null, "").
     /// </summary>
-    public static (long? Timestamp, string Source) ReadLocalVersion(string folder, IReadOnlyDictionary<string, long> acf, string pid)
+    public static (long? Timestamp, string Source) ReadLocalVersion(string folder, IReadOnlyDictionary<string, long> acf, string pid,
+        long? savedVersionTs = null, bool allowLegacyMarker = true)
     {
         var publish = Path.Combine(folder, "publish_data.txt");
         // 1. publish_data.txt: сначала как JSON, затем как KeyValues, затем регулярным выражением.
@@ -991,12 +1126,12 @@ public static class Core
                 long? stamp;
                 try
                 {
-                    // JsonNode.Parse может вернуть null для "null" — это не ошибка, метки просто нет.
+                    // JsonNode.Parse может вернуть null для "null" - это не ошибка, метки просто нет.
                     stamp = KvTime(JsonNode.Parse(text));
                 }
                 catch (JsonException)
                 {
-                    // Не JSON — пробуем формат Valve KeyValues.
+                    // Не JSON - пробуем формат Valve KeyValues.
                     stamp = KvTime(ParseKv(text));
                 }
                 if (stamp is null)
@@ -1015,14 +1150,21 @@ public static class Core
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
             {
-                // Нечитаемый publish_data.txt — переходим к следующему источнику.
+                // Нечитаемый publish_data.txt - переходим к следующему источнику.
             }
         }
-        // 2. Маркер скачивания: version_ts (только осмысленные значения > 1e9).
-        var marker = ReadMarker(folder);
-        if (marker.Count > 0 && TryNodeLong(marker["version_ts"], out var markerStamp) && markerStamp > 1_000_000_000L)
+        // 2. Маркер скачивания: version_ts из профиля (или старого файла рядом с картой).
+        if (savedVersionTs is > 1_000_000_000L)
         {
-            return (markerStamp, "download marker");
+            return (savedVersionTs, "download marker");
+        }
+        if (allowLegacyMarker)
+        {
+            var marker = ReadMarker(folder);
+            if (marker.Count > 0 && TryNodeLong(marker["version_ts"], out var markerStamp) && markerStamp > 1_000_000_000L)
+            {
+                return (markerStamp, "download marker");
+            }
         }
         // 3. Время изменения publish_data.txt.
         if (File.Exists(publish))
@@ -1034,7 +1176,7 @@ public static class Core
             }
             catch (Exception)
             {
-                // Не удалось получить mtime — идём дальше.
+                // Не удалось получить mtime - идём дальше.
             }
         }
         // 4. Steam ACF: время обновления из appworkshop_730.acf.
@@ -1062,7 +1204,7 @@ public static class Core
                 }
                 catch (Exception)
                 {
-                    // Отдельный файл может исчезнуть во время сканирования — пропускаем.
+                    // Отдельный файл может исчезнуть во время сканирования - пропускаем.
                 }
             }
             if (maxStamp > 0)
@@ -1072,7 +1214,7 @@ public static class Core
         }
         catch (Exception)
         {
-            // Папка недоступна — локальной версии нет.
+            // Папка недоступна - локальной версии нет.
         }
         return (null, "");
     }
@@ -1083,7 +1225,7 @@ public static class Core
 
     /// <summary>
     /// Читает steamapps/workshop/appworkshop_730.acf (на два уровня выше папки 730) и возвращает
-    /// словарь {ID карты: timeupdated} для установленных элементов Workshop. Любая ошибка — пустой словарь.
+    /// словарь {ID карты: timeupdated} для установленных элементов Workshop. Любая ошибка - пустой словарь.
     /// </summary>
     public static Dictionary<string, long> LoadAcf(string workshopFolder)
     {
@@ -1135,32 +1277,6 @@ public static class Core
         return result;
     }
 
-    /// <summary>
-    /// Записывает маркер скачанного ZIP-архива в папку карты (перед атомарной установкой):
-    /// version_ts, steam_time_updated_at_download, map_name, source (URL), download_source,
-    /// archive, downloaded_at. Возвращает путь маркера. Ошибка записи -> IOException.
-    /// </summary>
-    public static string WriteArchiveMarker(string folder, long versionTs, long? wsUpdated, string? mapName,
-        string sourceUrl, string downloadSource, string? archiveName, long? downloadedAt = null)
-    {
-        var marker = new JsonObject
-        {
-            ["version_ts"] = versionTs,
-            ["steam_time_updated_at_download"] = wsUpdated.HasValue ? JsonValue.Create(wsUpdated.Value) : null,
-            ["map_name"] = mapName ?? "",
-            ["source"] = sourceUrl ?? "",
-            ["download_source"] = downloadSource ?? "",
-            ["archive"] = archiveName is null ? null : JsonValue.Create(archiveName),
-            ["downloaded_at"] = downloadedAt ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-        };
-        var path = Path.Combine(folder, MapInfoName);
-        if (!Storage.WriteJson(path, marker))
-        {
-            throw new IOException($"Не удалось записать маркер карты: {path}");
-        }
-        return path;
-    }
-
     // ------------------------------------------------------------------ VPK: низкоуровневый разбор
 
     // Одна запись дерева VPK: путь, расширение, preload, номер архива, смещение и длина данных.
@@ -1177,7 +1293,7 @@ public static class Core
         public int PreOff;
     }
 
-    // Читает строку с нулевым терминатором из дерева VPK; при отсутствии терминатора — ошибка.
+    // Читает строку с нулевым терминатором из дерева VPK; при отсутствии терминатора - ошибка.
     private static string ReadTreeString(byte[] tree, ref int pos)
     {
         var end = Array.IndexOf(tree, (byte)0, pos);
@@ -1191,7 +1307,7 @@ public static class Core
     }
 
     /// <summary>
-    /// Разбирает дерево VPK: ext\0 (dir\0 (name\0 запись18 байт preload...)\0)\0. Каждая запись —
+    /// Разбирает дерево VPK: ext\0 (dir\0 (name\0 запись18 байт preload...)\0)\0. Каждая запись -
     /// crc(I), preload(H), archive(H), offset(I), length(I), term(H). При обрыве/ошибке возвращает
     /// уже разобранную часть (как старый vpk_tree_entries).
     /// </summary>
@@ -1222,7 +1338,7 @@ public static class Core
                         {
                             break;
                         }
-                        // Запись фиксированного размера 18 байт; если не помещается — дерево обрезано.
+                        // Запись фиксированного размера 18 байт; если не помещается - дерево обрезано.
                         if (pos + 18 > tree.Length)
                         {
                             throw new InvalidDataException("truncated vpk tree");
@@ -1276,7 +1392,7 @@ public static class Core
 
         public Blob(IEnumerable<(string Path, long Start, long Length)> segments)
         {
-            // Сегменты нулевой/отрицательной длины не имеют смысла — отбрасываем.
+            // Сегменты нулевой/отрицательной длины не имеют смысла - отбрасываем.
             foreach (var segment in segments)
             {
                 if (segment.Length > 0)
@@ -1380,7 +1496,7 @@ public static class Core
                         got += read;
                     }
                     output.Write(buffer, 0, got);
-                    // Недочитанная часть означает обрыв файла — дальше читать нечего.
+                    // Недочитанная часть означает обрыв файла - дальше читать нечего.
                     if (got < want)
                     {
                         break;
@@ -1400,8 +1516,8 @@ public static class Core
     private delegate Blob? PartResolver(VpkArchive archive, VpkEntry entry);
 
     /// <summary>
-    /// Разобранный VPK: заголовок (v1 — 12 байт, v2 — 28 байт), дерево и ленивое чтение записей.
-    /// Данные с archive=0x7FFF (или 0xFFFF) лежат сразу после дерева; внешние — в частях _000.vpk.
+    /// Разобранный VPK: заголовок (v1 - 12 байт, v2 - 28 байт), дерево и ленивое чтение записей.
+    /// Данные с archive=0x7FFF (или 0xFFFF) лежат сразу после дерева; внешние - в частях _000.vpk.
     /// </summary>
     private sealed class VpkArchive
     {
@@ -1413,7 +1529,7 @@ public static class Core
         public readonly long DataBase;
         public readonly List<VpkEntry> Entries;
 
-        /// <summary>Читает и проверяет заголовок и дерево; при неверной сигнатуре/обрыве — InvalidDataException.</summary>
+        /// <summary>Читает и проверяет заголовок и дерево; при неверной сигнатуре/обрыве - InvalidDataException.</summary>
         public VpkArchive(Blob blob, PartResolver? resolver = null)
         {
             Source = blob;
@@ -1462,7 +1578,7 @@ public static class Core
             Entries = ParseVpkTree(tree);
         }
 
-        // Признак встроенных данных: 0x7FFF; 0xFFFF — то же значение в 16-битном поле архива.
+        // Признак встроенных данных: 0x7FFF; 0xFFFF - то же значение в 16-битном поле архива.
         private static bool IsEmbedded(int archive)
         {
             return archive == VpkEmbedFirst || archive == 0xFFFF;
@@ -1470,7 +1586,7 @@ public static class Core
 
         /// <summary>
         /// Возвращает Blob содержимого записи: preload из дерева + данные (встроенные или из
-        /// внешней части). null — если внешняя часть не найдена.
+        /// внешней части). null - если внешняя часть не найдена.
         /// </summary>
         public Blob? EntryBlob(VpkEntry entry)
         {
@@ -1481,7 +1597,7 @@ public static class Core
                 var preload = Source.Slice(HeaderLength + entry.PreOff, entry.Preload);
                 parts.AddRange(preload.Segments);
             }
-            // 2. Основные данные: встроенные — от начала данных; внешние — из части архива.
+            // 2. Основные данные: встроенные - от начала данных; внешние - из части архива.
             if (entry.Length > 0)
             {
                 if (IsEmbedded(entry.Arch))
@@ -1637,7 +1753,7 @@ public static class Core
         return names.Count > 0 ? names[0] : "";
     }
 
-    // Состояние сканирования одной папки: множества имён и словари «имя -> верхний VPK».
+    // Состояние сканирования одной папки: множества имён и словари "имя -> верхний VPK".
     private sealed class ScanState
     {
         public readonly HashSet<string> Normal = new(StringComparer.Ordinal);
@@ -1647,11 +1763,13 @@ public static class Core
         public readonly Dictionary<string, string> ByName = new(StringComparer.Ordinal);
         public readonly Dictionary<string, string> PrefabByName = new(StringComparer.Ordinal);
         public readonly List<string> Skipped = new();
+        // Настоящие ошибки чтения (занятый или повреждённый VPK), без информационных пропусков.
+        public readonly List<string> Errors = new();
     }
 
     /// <summary>
     /// Запоминает найденное имя и верхний VPK, в котором оно лежит. Prefab-имена хранятся
-    /// отдельно, чтобы prefab, найденный первым, не «украл» vpk_name у обычной карты или skybox
+    /// отдельно, чтобы prefab, найденный первым, не "украл" vpk_name у обычной карты или skybox
     /// с тем же именем; обычные карты и skybox имеют приоритет над prefab.
     /// </summary>
     private static void RecordName(ScanState state, string? rawName, string topName, bool forceMap = false, bool prefab = false)
@@ -1687,12 +1805,22 @@ public static class Core
         }
     }
 
+    // Добавляет настоящую ошибку чтения VPK в отдельный список (для карточки и статуса).
+    private static void AddError(ScanState state, string text)
+    {
+        AddNote(state, text);
+        if (!state.Errors.Contains(text))
+        {
+            state.Errors.Add(text);
+        }
+    }
+
     // Regex имени части вложенного архива: "<имя>_NNN".
     private static readonly Regex ArchivePartNameRegex = new(@"\A(.+)_\d{3}\z",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
-    /// true, если entry — часть данных (maps/foo_000.vpk) другого вложенного VPK (maps/foo.vpk
+    /// true, если entry - часть данных (maps/foo_000.vpk) другого вложенного VPK (maps/foo.vpk
     /// или maps/foo_dir.vpk) в той же папке; такие части не считаются отдельными картами.
     /// </summary>
     private static bool IsNestedArchivePart(List<VpkEntry> entries, VpkEntry entry)
@@ -1725,8 +1853,8 @@ public static class Core
 
     /// <summary>
     /// Собирает играбельные карты, skybox и prefab из одного VPK (рекурсивно по вложенным VPK).
-    /// Карта Source 2 — это VPK, в дереве которого есть скомпилированный vmap_c; старые карты
-    /// с BSP тоже принимаются. VPK с vmap_c под prefab/prefabs — ассет-пак, а не основная карта.
+    /// Карта Source 2 - это VPK, в дереве которого есть скомпилированный vmap_c; старые карты
+    /// с BSP тоже принимаются. VPK с vmap_c под prefab/prefabs - ассет-пак, а не основная карта.
     /// VPK без карт и без вложенных карт в maps/** становится запасным именем (fallback) либо,
     /// если он лежит в prefab-контексте, только пояснением.
     /// </summary>
@@ -1742,7 +1870,7 @@ public static class Core
         // Prefab-контекст наследуется: всё внутри prefab-контейнера тоже считается prefab.
         var prefabHere = prefabContext || InPrefab(directory);
 
-        // 1. Собственный vmap_c текущего архива: если архиву передано имя карты — это карта
+        // 1. Собственный vmap_c текущего архива: если архиву передано имя карты - это карта
         //    (или prefab, если vmap_c лежит в prefab-папке). Проверяем до спуска в обёртки.
         var ownExts = new HashSet<string>(archive.Entries.Select(item => item.Ext), StringComparer.Ordinal);
         if (ownExts.Contains("vmap_c") && mapName.Length > 0)
@@ -1780,14 +1908,14 @@ public static class Core
             }
             catch (Exception error) when (error is InvalidDataException or ArgumentException)
             {
-                AddNote(state, $"{entryPath}: VPK не читается");
+                AddError(state, $"{entryPath}: VPK не читается: {error.Message}");
                 continue;
             }
             var innerExts = new HashSet<string>(nested.Entries.Select(item => item.Ext), StringComparer.Ordinal);
             var isMap = innerExts.Contains("vmap_c");
             if (isMap)
             {
-                // Вложенный VPK с vmap_c — играбельная карта, если только он не под maps/prefabs.
+                // Вложенный VPK с vmap_c - играбельная карта, если только он не под maps/prefabs.
                 RecordName(state, entry.Name, topName, prefab: prefabChild);
             }
             children.Add((entry, nested, entryPath, isMap, prefabChild));
@@ -1817,7 +1945,7 @@ public static class Core
                 {
                     if (!IsSkyboxName(entry.Name))
                     {
-                        // Ассет-пак под maps/prefabs без vmap_c и без вложенных карт — не карта.
+                        // Ассет-пак под maps/prefabs без vmap_c и без вложенных карт - не карта.
                         AddNote(state, $"{entryPath}: VPK без vmap_c - не карта");
                     }
                 }
@@ -1841,7 +1969,8 @@ public static class Core
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
         {
-            AddNote(state, $"{Path.GetFileName(path)}: VPK не читается");
+            // Причина сохраняется дословно: занятый файл, нет прав, повреждённый заголовок.
+            AddError(state, $"{Path.GetFileName(path)}: VPK не читается: {error.Message}");
             return;
         }
         var stem = Path.GetFileNameWithoutExtension(path);
@@ -1853,7 +1982,7 @@ public static class Core
     }
 
     // VPK верхнего уровня в папке: только файлы *.vpk (без рекурсии), сортировка по имени без регистра.
-    private static List<string> TopLevelVpks(string folder)
+    private static List<string> TopLevelVpks(string folder, List<string>? errors = null)
     {
         var result = new List<string>();
         try
@@ -1869,9 +1998,10 @@ public static class Core
             result.Sort((a, b) => StringComparer.Ordinal.Compare(
                 Path.GetFileName(a).ToLowerInvariant(), Path.GetFileName(b).ToLowerInvariant()));
         }
-        catch (Exception)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            // Недоступная папка — VPK нет.
+            // Недоступную папку не скрываем: причина попадёт в ошибки сканирования.
+            errors?.Add($"папка недоступна: {error.Message}");
         }
         return result;
     }
@@ -1899,19 +2029,23 @@ public static class Core
     /// <summary>
     /// Главная функция сканирования VPK в папке карты. Возвращает VpkScanInfo: основную карту,
     /// все карты/skybox/prefab-имена, имя VPK и пояснения. _dir.vpk обрабатываются первыми;
-    /// файлы-части _000.vpk пропускаются, если есть их _dir.vpk (иначе — как самостоятельные).
-    /// Если карт нет, но есть запасные имена — берётся первое по алфавиту (map_src="vpk").
-    /// Если и их нет — аварийный вариант по имени файла вида ze_/zm_/mg_ (map_src="filename").
+    /// файлы-части _000.vpk пропускаются, если есть их _dir.vpk (иначе - как самостоятельные).
+    /// Если карт нет, но есть запасные имена - берётся первое по алфавиту (map_src="vpk").
+    /// Если и их нет - аварийный вариант по имени файла вида ze_/zm_/mg_ (map_src="filename").
     /// </summary>
     public static VpkScanInfo ScanVpk(string folder)
     {
         var info = new VpkScanInfo();
-        var vpks = TopLevelVpks(folder);
+        var vpks = TopLevelVpks(folder, info.Errors);
+        if (info.Errors.Count > 0)
+        {
+            info.VpkSkipped.AddRange(info.Errors);
+        }
         if (vpks.Count == 0)
         {
             return info;
         }
-        // Корневые VPK: все, кроме частей _000.vpk (если есть _dir.vpk); если корней нет — все.
+        // Корневые VPK: все, кроме частей _000.vpk (если есть _dir.vpk); если корней нет - все.
         var roots = vpks.Where(path => !IsArchivePart(path)).ToList();
         if (roots.Count == 0)
         {
@@ -1934,7 +2068,7 @@ public static class Core
             .OrderBy(name => name, StringComparer.Ordinal).ToList();
         if (normalList.Count > 0 || skyList.Count > 0 || prefabList.Count > 0)
         {
-            // Основная карта — первая обычная; если обычных нет, первая skybox.
+            // Основная карта - первая обычная; если обычных нет, первая skybox.
             var primary = PrimaryBsp(normalList.Concat(skyList).ToList());
             string vpkName;
             if (primary.Length > 0)
@@ -1953,6 +2087,7 @@ public static class Core
             info.Skyboxes = skyList;
             info.Prefabs = prefabList;
             info.VpkSkipped = state.Skipped.ToList();
+            info.Errors.AddRange(state.Errors);
             return info;
         }
         if (state.Fallbacks.Count > 0)
@@ -1964,6 +2099,7 @@ public static class Core
             info.MapNames = new List<string> { primary };
             info.VpkName = state.ByName.GetValueOrDefault(primary, "");
             info.VpkSkipped = state.Skipped.ToList();
+            info.Errors.AddRange(state.Errors);
             return info;
         }
         // Аварийный вариант: имя файла вида ze_xxx / zm_xxx / mg_xxx (кроме skybox-имён).
@@ -1988,12 +2124,38 @@ public static class Core
         }
         info.VpkSkipped = state.Skipped.ToList();
         info.VpkSkipped.Add("игровые карты не найдены (в VPK нет vmap_c или bsp)");
+        info.Errors.AddRange(state.Errors);
         return info;
     }
 
     /// <summary>
+    /// Проверка одного VPK для личной папки: основная карта, все имена и причина ошибки.
+    /// Пустая ошибка при пустом результате означает, что файл прочитан, но картой не является.
+    /// </summary>
+    public static (string Primary, List<string> Names, string Error) ProbeVpkMap(string vpkPath)
+    {
+        var state = new ScanState();
+        ScanOneVpk(vpkPath, state);
+        if (state.Errors.Count > 0)
+        {
+            return ("", new List<string>(), state.Errors[0]);
+        }
+        var normal = state.Normal.OrderBy(name => name, StringComparer.Ordinal).ToList();
+        var skyboxes = state.Sky.OrderBy(name => name, StringComparer.Ordinal).ToList();
+        var prefabs = state.Prefab.Where(name => !state.Normal.Contains(name) && !state.Sky.Contains(name))
+            .OrderBy(name => name, StringComparer.Ordinal).ToList();
+        var names = normal.Concat(skyboxes).Concat(prefabs).Distinct(StringComparer.Ordinal)
+            .OrderBy(name => name, StringComparer.Ordinal).ToList();
+        if (names.Count == 0)
+        {
+            names = state.Fallbacks.OrderBy(name => name, StringComparer.Ordinal).ToList();
+        }
+        return (PrimaryBsp(normal.Concat(skyboxes).ToList()), names, "");
+    }
+
+    /// <summary>
     /// Упрощённый разбор одного VPK: (обычные карты, skybox, fallback-имена), все по алфавиту.
-    /// Prefab-имена сюда не входят — для них используйте ScanVpk.
+    /// Prefab-имена сюда не входят - для них используйте ScanVpk.
     /// </summary>
     public static (List<string> Normal, List<string> Skyboxes, List<string> Fallbacks) VpkBspNames(string vpkPath)
     {
@@ -2046,17 +2208,23 @@ public static class Core
             {
                 try
                 {
+                    var name = Path.GetFileName(file);
+                    if (name == LegacyMapInfoName || name.StartsWith("niceslop_info_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Собственные метаданные NiceSlop не входят в вес карты.
+                        continue;
+                    }
                     total += new FileInfo(file).Length;
                 }
                 catch (Exception)
                 {
-                    // Файл исчез/недоступен — просто не учитываем его размер.
+                    // Файл исчез/недоступен - просто не учитываем его размер.
                 }
             }
         }
         catch (Exception)
         {
-            // Недоступная папка — 0 байт.
+            // Недоступная папка - 0 байт.
         }
         return total;
     }
@@ -2070,7 +2238,7 @@ public static class Core
 
     /// <summary>
     /// Дешёвый отпечаток папки: SHA-1 от [acf_ts, [[имя, размер, mtime_ns], ...]] для файлов,
-    /// влияющих на данные: *.vpk, publish_data.txt, маркер. Рекурсивный размер и дерево VPK —
+    /// влияющих на данные: *.vpk, publish_data.txt, маркер. Рекурсивный размер и дерево VPK -
     /// дорогая часть, поэтому неизменный отпечаток позволяет переиспользовать прошлый результат.
     /// Ошибка чтения папки -> "".
     /// </summary>
@@ -2085,7 +2253,8 @@ public static class Core
                 var low = name.ToLowerInvariant();
                 if (!(low.EndsWith(".vpk", StringComparison.Ordinal)
                       || low == "publish_data.txt"
-                      || low == MapInfoName))
+                      || low == LegacyMapInfoName
+                      || low.StartsWith("niceslop_info_", StringComparison.Ordinal)))
                 {
                     continue;
                 }
@@ -2102,7 +2271,7 @@ public static class Core
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
-                    // Файл исчез во время чтения — пропускаем.
+                    // Файл исчез во время чтения - пропускаем.
                 }
             }
         }
@@ -2144,19 +2313,40 @@ public static class Core
     /// и отсутствии force. Возвращает null, если папки нет. Поле Reused показывает, была ли
     /// пропущена дорогая часть; в кэш оно не пишется.
     /// </summary>
-    public static LocalRecord? InspectFolder(string folder, string pid, long? acfTs = null, LocalRecord? prior = null, bool force = false)
+    public static LocalRecord? InspectFolder(string folder, string pid, long? acfTs = null, LocalRecord? prior = null, bool force = false,
+        string? metaBase = null)
     {
         if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
         {
             return null;
         }
         var signature = FolderSignature(folder, acfTs);
-        // Кэш годится, только если отпечаток непустой и совпал, а запись сделана текущей версией сканера.
-        if (!force && prior is not null && signature.Length > 0 && prior.Sig == signature && prior.ScanVersion == ScanVersion)
+        // Дёшево проверяем доступность VPK (занятый файл не открывается на чтение), не разбирая дерево.
+        var vpkErrors = new List<string>();
+        var reachableVpks = TopLevelVpks(folder, vpkErrors);
+        foreach (var vpk in reachableVpks)
         {
-            var cached = LocalRecordOnly(prior);
-            cached.Reused = true;
-            return cached;
+            try
+            {
+                using var probe = new FileStream(vpk, FileMode.Open, FileAccess.Read, FileShare.Read);
+                _ = probe.ReadByte();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                vpkErrors.Add($"{Path.GetFileName(vpk)}: файл занят или недоступен: {error.Message}");
+            }
+        }
+        // Канонический документ профиля заменяет старый маркер в папке карты. Если он уже есть,
+        // старый файл рядом с картой больше не читаем: он нужен только для первичной миграции.
+        MapInfo? savedInfo = null;
+        if (!string.IsNullOrWhiteSpace(metaBase))
+        {
+            savedInfo = GameMapLibrary.ReadInfo(GameMapLibrary.InfoStoragePath(pid, metaBase));
+        }
+        long? savedVersionTs = savedInfo?.VersionTs;
+        if (savedVersionTs is null && savedInfo is not null && savedInfo.LocalSrc == "download marker")
+        {
+            savedVersionTs = savedInfo.LocalTs;
         }
         // ACF передаём в ReadLocalVersion только для этого pid (как {pid: acf_ts} в старом коде).
         var acf = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -2164,35 +2354,45 @@ public static class Core
         {
             acf[pid] = acfTs.Value;
         }
-        var (localTs, localSrc) = ReadLocalVersion(folder, acf, pid);
-        var marker = ReadMarker(folder);
-        // dl_ws_ts: скачанная версия Workshop из маркера; 0/мусор -> null.
+        var (localTs, localSrc) = ReadLocalVersion(folder, acf, pid, savedVersionTs, allowLegacyMarker: savedInfo is null);
         long? dlWsTs = null;
-        if (TryNodeLong(marker["steam_time_updated_at_download"], out var markerVersion) && markerVersion != 0)
+        string markerSource;
+        long? markerVersionTs = savedVersionTs;
+        if (savedInfo is not null)
         {
-            dlWsTs = markerVersion;
+            // Все данные бывшего маркера уже в профиле: читаем их из niceslop_info_<id>.
+            dlWsTs = savedInfo.DlWsTs;
+            markerSource = MarkerSource(savedInfo.DownloadSource, savedInfo.Method, savedInfo.SourceUrl);
         }
-        // Источник установки: явный download_source из маркера; иначе выводим из method/source.
-        var markerSource = NodeText(marker["download_source"]).Trim().ToLowerInvariant();
-        if (markerSource is not ("yandex" or "web" or "steam" or "manual"))
+        else
         {
-            var markerMethod = NodeText(marker["method"]).ToLowerInvariant();
-            var markerUrl = NodeText(marker["source"]).Trim().ToLowerInvariant();
-            if (markerMethod.Contains("steamcmd", StringComparison.Ordinal) || markerUrl == "steam")
+            // Первичная миграция старого маркера из папки карты (только чтение).
+            var marker = ReadMarker(folder);
+            if (TryNodeLong(marker["steam_time_updated_at_download"], out var markerVersion) && markerVersion != 0)
             {
-                markerSource = "steam";
+                dlWsTs = markerVersion;
             }
-            else if (markerUrl.StartsWith("http://", StringComparison.Ordinal) || markerUrl.StartsWith("https://", StringComparison.Ordinal))
+            if (markerVersionTs is null && TryNodeLong(marker["version_ts"], out var legacyVersion) && legacyVersion > 1_000_000_000L)
             {
-                markerSource = "external";
+                markerVersionTs = legacyVersion;
             }
-            else
-            {
-                markerSource = "";
-            }
+            markerSource = MarkerSource(NodeText(marker["download_source"]), NodeText(marker["method"]), NodeText(marker["source"]));
+        }
+        // Кэш годится, только если отпечаток непустой и совпал, а запись сделана текущей версией сканера.
+        if (!force && prior is not null && signature.Length > 0 && prior.Sig == signature && prior.ScanVersion == ScanVersion &&
+            vpkErrors.Count == 0)
+        {
+            var cached = LocalRecordOnly(prior);
+            cached.LocalTs = localTs;
+            cached.LocalSrc = localSrc;
+            cached.DlWsTs = dlWsTs;
+            cached.DownloadSource = markerSource;
+            cached.VersionTs = markerVersionTs;
+            cached.Reused = true;
+            return cached;
         }
         // Размер VPK верхнего уровня (без рекурсии), как в старом коде.
-        var vpks = TopLevelVpks(folder);
+        var vpks = reachableVpks.Count > 0 ? reachableVpks : TopLevelVpks(folder);
         long vpkSize = 0;
         foreach (var path in vpks)
         {
@@ -2207,6 +2407,23 @@ public static class Core
         }
         var info = ScanVpk(folder);
         var size = FolderSize(folder);
+        // Ошибки доступности и ошибки разбора VPK объединяются без повторов.
+        var scanErrors = new List<string>(vpkErrors);
+        foreach (var error in info.Errors)
+        {
+            if (!scanErrors.Contains(error))
+            {
+                scanErrors.Add(error);
+            }
+        }
+        var skipped = info.VpkSkipped.ToList();
+        foreach (var error in vpkErrors)
+        {
+            if (!skipped.Contains(error))
+            {
+                skipped.Add(error);
+            }
+        }
         return new LocalRecord
         {
             Pid = pid ?? "",
@@ -2221,29 +2438,33 @@ public static class Core
             VpkName = info.VpkName,
             HasVpk = vpks.Count > 0,
             LocalTs = localTs,
+            VersionTs = markerVersionTs,
             LocalSrc = localSrc,
             DlWsTs = dlWsTs,
             DownloadSource = markerSource,
             ScanVersion = ScanVersion,
-            VpkSkipped = info.VpkSkipped,
+            VpkSkipped = skipped,
+            ScanErrors = scanErrors,
             Reused = false,
         };
     }
 
     /// <summary>
     /// Сбрасывает локальное состояние карты (карта удалена/папка не найдена). Имена из VPK
-    /// (map_name, vpk_name и т.п.) не очищаются — как в старом clear_local_state.
+    /// (map_name, vpk_name и т.п.) не очищаются - как в старом clear_local_state.
     /// </summary>
     public static void ClearLocalState(MapInfo m)
     {
         m.Installed = false;
         m.HasVpk = false;
         m.LocalTs = null;
+        m.VersionTs = null;
         m.LocalSrc = "";
         m.DlWsTs = null;
         m.DownloadSource = "";
         m.LocalSize = 0;
         m.VpkSize = 0;
+        m.ScanErrors = new List<string>();
     }
 
     /// <summary>
@@ -2256,6 +2477,12 @@ public static class Core
         m.Installed = true;
         m.HasVpk = record.HasVpk;
         m.LocalTs = record.LocalTs;
+        // Старый index.json мог не содержать version_ts: нулевой кэш не должен
+        // затирать значение, уже прочитанное из канонического документа профиля.
+        if (record.VersionTs is not null)
+        {
+            m.VersionTs = record.VersionTs;
+        }
         m.LocalSrc = record.LocalSrc ?? "";
         m.DlWsTs = record.DlWsTs;
         m.DownloadSource = record.DownloadSource ?? "";
@@ -2275,7 +2502,7 @@ public static class Core
         }
         else if (m.MapSrc is "vpk" or "filename")
         {
-            // Раньше имя было из VPK/файла, теперь его нет — очищаем, чтобы не показывать устаревшее.
+            // Раньше имя было из VPK/файла, теперь его нет - очищаем, чтобы не показывать устаревшее.
             m.MapName = "";
             m.MapSrc = "";
         }
@@ -2283,6 +2510,7 @@ public static class Core
         m.Skyboxes = (record.Skyboxes ?? new List<string>()).ToList();
         m.Prefabs = (record.Prefabs ?? new List<string>()).ToList();
         m.VpkSkipped = (record.VpkSkipped ?? new List<string>()).ToList();
+        m.ScanErrors = (record.ScanErrors ?? new List<string>()).ToList();
         // vpk_name обновляем, только если сканер его нашёл (иначе сохраняем прежнее значение).
         if (!string.IsNullOrEmpty(record.VpkName))
         {
@@ -2299,19 +2527,18 @@ public static class Core
         try
         {
             // normpath снимает завершающий разделитель (кроме корня диска); затем normcase на Windows
-            // приводит путь к нижнему регистру — поэтому C:\Steam и C:\Steam\ дают один ключ.
-            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(text));
-            return OperatingSystem.IsWindows() ? full.ToLowerInvariant() : full;
+            // приводит путь к нижнему регистру - поэтому C:\Steam и C:\Steam\ дают один ключ.
+            return PathStandard.Key(text);
         }
         catch (Exception)
         {
-            return OperatingSystem.IsWindows() ? text.ToLowerInvariant() : text;
+            return text.ToLowerInvariant();
         }
     }
 
     /// <summary>
-    /// Убирает дубли путей Windows (C:\Steam и c:\steam), сохраняя первое написание; пустые
-    /// значения отбрасываются. Сравнение — по полному пути без учёта регистра.
+    /// Убирает дубли путей и возвращает каноническое написание Windows: заглавная
+    /// буква диска, обратные слэши, без завершающего разделителя.
     /// </summary>
     public static List<string> DedupePaths(IEnumerable<string?> paths)
     {
@@ -2333,15 +2560,15 @@ public static class Core
             {
                 continue;
             }
-            result.Add(text);
+            result.Add(PathStandard.NormalizeExisting(text));
         }
         return result;
     }
 
     /// <summary>
-    /// Ищет папки .../steamapps/workshop/content/730: реестр Steam (HKCU и HKLM), затем
-    /// libraryfolders.vdf всех найденных библиотек и типовые имена папок на дисках A–Z.
-    /// Возвращает уникальные пути, существующие — первыми, затем по алфавиту.
+    /// Ищет корневые папки steamapps: реестр Steam (HKCU и HKLM), libraryfolders.vdf
+    /// всех библиотек и типовые имена папок на дисках A-Z. Возвращает канонические
+    /// пути Windows; существующие - первыми.
     /// </summary>
     public static List<string> DetectDirs()
     {
@@ -2357,7 +2584,7 @@ public static class Core
             string steamapps;
             try
             {
-                steamapps = Path.Combine(candidate, "steamapps");
+                steamapps = PathStandard.NormalizeExisting(Path.Combine(PathStandard.NormalizeExisting(candidate), "steamapps"));
             }
             catch (Exception)
             {
@@ -2393,7 +2620,7 @@ public static class Core
                 }
                 try
                 {
-                    var library = Path.Combine(value, "steamapps");
+                    var library = PathStandard.NormalizeExisting(Path.Combine(PathStandard.NormalizeExisting(value), "steamapps"));
                     if (Directory.Exists(library))
                     {
                         libraryPaths.Add(library);
@@ -2401,7 +2628,7 @@ public static class Core
                 }
                 catch (Exception)
                 {
-                    // Некорректный путь в VDF — пропускаем.
+                    // Некорректный путь в VDF - пропускаем.
                 }
             }
         }
@@ -2421,7 +2648,7 @@ public static class Core
             }
             catch (Exception)
             {
-                // Нет ключа/доступа — идём дальше.
+                // Нет ключа/доступа - идём дальше.
             }
             try
             {
@@ -2490,90 +2717,31 @@ public static class Core
                 }
                 catch (Exception)
                 {
-                    // Отдельный диск/папка может быть недоступен (CD-ROM, права) — пропускаем.
+                    // Отдельный диск/папка может быть недоступен (CD-ROM, права) - пропускаем.
                 }
             }
         }
 
-        // 3. Из каждой библиотеки получаем .../workshop/content/730; существующие папки — первыми.
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var steamapps in libraryPaths)
-        {
-            try
-            {
-                result.Add(Path.Combine(steamapps, "workshop", "content", "730"));
-            }
-            catch (Exception)
-            {
-                // Некорректный путь — пропускаем.
-            }
-        }
-        var ordered = result
+        // Автопоиск сознательно возвращает steamapps, а не только workshop/content/730:
+        // из него получаются и папки игр, и Workshop, и произвольные каталоги карт.
+        return DedupePaths(libraryPaths
             .OrderBy(path => Directory.Exists(path) ? 0 : 1)
-            .ThenBy(path => path.ToLowerInvariant(), StringComparer.Ordinal)
-            .ToList();
-        return DedupePaths(ordered);
+            .ThenBy(path => path.ToLowerInvariant(), StringComparer.Ordinal));
     }
 
     /// <summary>
-    /// Проверяет, запущен ли CS2, через tasklist (без запуска игры и без изменения её файлов).
-    /// Таймаут 10 c; при ошибке/таймауте считается, что игра не запущена.
+    /// Проверяет, запущен ли CS2: .NET-список процессов и независимый tasklist.
+    /// Игра не запускается и не изменяется. Для строгой защиты запуска используйте LaunchGuard.ProbeGame.
     /// </summary>
-    public static bool Cs2Running()
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return false;
-        }
-        try
-        {
-            var info = new ProcessStartInfo
-            {
-                FileName = "tasklist",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            // Аргументы передаём списком, чтобы кавычки не зависели от ручного экранирования.
-            info.ArgumentList.Add("/FI");
-            info.ArgumentList.Add("IMAGENAME eq cs2.exe");
-            info.ArgumentList.Add("/NH");
-            using var process = Process.Start(info);
-            if (process is null)
-            {
-                return false;
-            }
-            // Читаем stdout асинхронно, чтобы не было взаимной блокировки на трубе.
-            var readTask = process.StandardOutput.ReadToEndAsync();
-            if (!process.WaitForExit(10000))
-            {
-                try
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-                catch (Exception)
-                {
-                    // Процесс уже завершился.
-                }
-                return false;
-            }
-            var output = readTask.GetAwaiter().GetResult();
-            return output.ToLowerInvariant().Contains("cs2.exe", StringComparison.Ordinal);
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
+    public static bool Cs2Running() => LaunchGuard.ProbeGame(MapGames.Cs2).Running;
 
     // Regex допустимого внутреннего имени карты: буквы, цифры, _, точка, дефис; не начинается с точки/дефиса.
     private static readonly Regex MapNameRegex = new(@"\A[A-Za-z0-9_][A-Za-z0-9_.\-]*\z",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
-    /// Внутреннее имя карты — простой идентификатор, а не флаг командной строки: только латиница,
-    /// цифры, "_", ".", "-", первый символ — буква/цифра/"_". Пустое/неверное имя запрещено.
+    /// Внутреннее имя карты - простой идентификатор, а не флаг командной строки: только латиница,
+    /// цифры, "_", ".", "-", первый символ - буква/цифра/"_". Пустое/неверное имя запрещено.
     /// </summary>
     public static bool IsValidMapName(string? name)
     {
@@ -2614,20 +2782,20 @@ public static class Core
                             {
                                 continue;
                             }
-                            // SteamExe уже указывает на exe; InstallPath — на папку, к которой добавляем steam.exe.
+                            // SteamExe уже указывает на exe; InstallPath - на папку, к которой добавляем steam.exe.
                             candidates.Add(value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
                                 ? value
                                 : Path.Combine(value, "steam.exe"));
                         }
                         catch (Exception)
                         {
-                            // Нет значения/не строка — пробуем следующее.
+                            // Нет значения/не строка - пробуем следующее.
                         }
                     }
                 }
                 catch (Exception)
                 {
-                    // Нет ключа или доступа — идём дальше.
+                    // Нет ключа или доступа - идём дальше.
                 }
             }
         }
@@ -2657,7 +2825,7 @@ public static class Core
             }
             catch (Exception)
             {
-                // Некорректный путь — пропускаем.
+                // Некорректный путь - пропускаем.
             }
         }
         return "";
@@ -2687,10 +2855,12 @@ public static class Core
             throw new ArgumentException("invalid internal map name");
         }
         // CS2 не открывает карту Workshop через +map; нужна консольная команда map_workshop с ID и именем.
-        return new List<string>
+        var command = new List<string>
         {
             exe, "-applaunch", "730", "-insecure", "+map_workshop", id, name,
         };
+        LaunchGuard.ValidateInsecureCommand(MapGames.Cs2, command);
+        return command;
     }
 
     // ------------------------------------------------------------------ безопасная распаковка ZIP
@@ -2715,7 +2885,7 @@ public static class Core
     /// абсолютными путями, дисками (C:) и выходящие за пределы destination отклоняются
     /// (ArgumentException). Если все файлы лежат внутри одной общей корневой папки, она снимается.
     /// Время изменения файлов сохраняется (DOS-время трактуется как UTC, как в старом коде).
-    /// Пустой архив — ArgumentException("empty archive"); отмена — OperationCanceledException.
+    /// Пустой архив - ArgumentException("empty archive"); отмена - OperationCanceledException.
     /// </summary>
     public static void SafeExtract(ZipArchive archive, string destination, CancellationToken cancellationToken = default)
     {
@@ -2820,14 +2990,14 @@ public static class Core
             }
             catch (Exception)
             {
-                // Не удалось выставить время — файл всё равно корректно распакован.
+                // Не удалось выставить время - файл всё равно корректно распакован.
             }
         }
     }
 
     /// <summary>
     /// Распаковывает ZIP-файл по пути в destination (открывает архив только на чтение и
-    /// освобождает его). Битый архив -> InvalidDataException; остальные правила — как у
+    /// освобождает его). Битый архив -> InvalidDataException; остальные правила - как у
     /// перегрузки с ZipArchive.
     /// </summary>
     public static void SafeExtract(string archivePath, string destination, CancellationToken cancellationToken = default)

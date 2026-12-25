@@ -1,4 +1,5 @@
 using System.Text;
+using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
@@ -13,7 +14,7 @@ public sealed class GroupModel
     // Уникальный идентификатор группы вида "g" + 8 hex-символов (может быть задан явно).
     [JsonPropertyName("id")] public string Id { get; set; } = "";
 
-    // Отображаемое имя (после нормализации — без крайних пробелов, не длиннее 40 символов).
+    // Отображаемое имя (после нормализации - без крайних пробелов, не длиннее 40 символов).
     [JsonPropertyName("name")] public string Name { get; set; } = "";
 
     // ID карт Workshop, входящих в группу (без пустых и дубликатов).
@@ -62,34 +63,27 @@ public static class Groups
         return value is null ? "" : value.Trim();
     }
 
-    /// <summary>Число символов Unicode (рун), а не UTF-16-кодовых единиц — как len() в старом коде.</summary>
+    /// <summary>Число видимых символов: эмодзи с модификаторами и ZWJ-последовательности считаются одним знаком.</summary>
+    public static int DisplayLength(string? text)
+    {
+        return string.IsNullOrEmpty(text) ? 0 : new StringInfo(text).LengthInTextElements;
+    }
+
     private static int RuneCount(string text)
     {
-        // Перечисляем руны: суррогатная пара считается одним символом.
-        return text.EnumerateRunes().Count();
+        return DisplayLength(text);
     }
 
     /// <summary>Обрезает строку до первых max символов Unicode, не разрывая суррогатную пару.</summary>
     private static string TakeRunes(string text, int max)
     {
-        // Быстрый путь: если UTF-16-длина не больше лимита, обрезать нечего.
-        if (text.Length <= max)
+        if (DisplayLength(text) <= max)
         {
             return text;
         }
-        // Медленный путь: собираем ровно max рун; лишние отбрасываем.
-        var builder = new StringBuilder();
-        var count = 0;
-        foreach (var rune in text.EnumerateRunes())
-        {
-            if (count >= max)
-            {
-                break;
-            }
-            builder.Append(rune.ToString());
-            count++;
-        }
-        return builder.ToString();
+        var info = new StringInfo(text);
+        int end = max <= 0 ? 0 : info.SubstringByTextElements(0, Math.Min(max, info.LengthInTextElements)).Length;
+        return text[..end];
     }
 
     /// <summary>
@@ -175,7 +169,7 @@ public static class Groups
         {
             return null;
         }
-        // Сравнение id точное, без учёта регистра не делаем — id генерируются в нижнем регистре.
+        // Сравнение id точное, без учёта регистра не делаем - id генерируются в нижнем регистре.
         foreach (var group in groups)
         {
             if (AsText(group.Id) == target)
@@ -244,7 +238,7 @@ public static class Groups
     public static GroupModel Create(List<GroupModel> groups, string? name, string? groupId = null)
     {
         // Лимит количества проверяем до имени: десятую группу создать ещё можно,
-        // одиннадцатую — уже нет.
+        // одиннадцатую - уже нет.
         if (groups.Count >= MaxGroups)
         {
             throw new GroupError(ErrorLimit);
@@ -281,7 +275,7 @@ public static class Groups
     }
 
     /// <summary>
-    /// Переименовывает существующую группу на месте и возвращает её. Если группы нет — "missing";
+    /// Переименовывает существующую группу на месте и возвращает её. Если группы нет - "missing";
     /// имя проверяется так же, как при создании; собственная старая имя не считается дубликатом.
     /// </summary>
     public static GroupModel Rename(List<GroupModel> groups, string? groupId, string? name)
@@ -297,7 +291,7 @@ public static class Groups
         return group;
     }
 
-    /// <summary>Удаляет группу и возвращает её; если группы нет — null. Сами карты не затрагиваются.</summary>
+    /// <summary>Удаляет группу и возвращает её; если группы нет - null. Сами карты не затрагиваются.</summary>
     public static GroupModel? Delete(List<GroupModel> groups, string? groupId)
     {
         var target = AsText(groupId);
@@ -333,7 +327,7 @@ public static class Groups
             {
                 continue;
             }
-            // Карта может быть записана с пробелами — сравниваем обрезанные значения.
+            // Карта может быть записана с пробелами - сравниваем обрезанные значения.
             if (group.Maps is not null && group.Maps.Any(value => AsText(value) == target))
             {
                 result.Add(gid);
@@ -375,7 +369,7 @@ public static class Groups
         {
             return names;
         }
-        // Собираем множество выбранных id (пустые отбрасываем). null означает «ни в одной группе».
+        // Собираем множество выбранных id (пустые отбрасываем). null означает "ни в одной группе".
         var selected = new HashSet<string>(StringComparer.Ordinal);
         if (selectedIds is not null)
         {
@@ -415,10 +409,10 @@ public static class Groups
         return names;
     }
 
-    /// <summary>Удобная перегрузка: одна выбранная группа (строкой), либо null — убрать карту из всех групп.</summary>
+    /// <summary>Удобная перегрузка: одна выбранная группа (строкой), либо null - убрать карту из всех групп.</summary>
     public static List<string> SetMapGroups(List<GroupModel> groups, string? pid, string? selectedId)
     {
-        // Строку превращаем в одноэлементный набор; null — пустой набор.
+        // Строку превращаем в одноэлементный набор; null - пустой набор.
         IEnumerable<string>? ids = selectedId is null ? null : new[] { selectedId };
         return SetMapGroups(groups, pid, ids);
     }

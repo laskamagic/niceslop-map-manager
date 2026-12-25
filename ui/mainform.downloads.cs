@@ -43,6 +43,11 @@ public sealed partial class MainForm
         if (_queueButton is not null && !_queueButton.IsDisposed)
         {
             _queueButton.SetText(QueueButtonText());
+            int width = Math.Max(72, TextRenderer.MeasureText(_queueButton.Text, _queueButton.Font).Width + 24);
+            if (_queueButton.Width != width)
+            {
+                _queueButton.Width = width;
+            }
         }
     }
 
@@ -66,8 +71,7 @@ public sealed partial class MainForm
     /// <summary>Ставит одну карту в очередь на скачивание или обновление.</summary>
     internal void QueueOne(string pid)
     {
-        if (!_state.Maps.TryGetValue(pid, out var map) || map.Cloud is null ||
-            string.IsNullOrWhiteSpace(_state.Config.WorkshopPath))
+        if (!_state.Maps.TryGetValue(pid, out var map) || map.Cloud is null || !CanDownload(pid))
         {
             return;
         }
@@ -90,7 +94,8 @@ public sealed partial class MainForm
     /// <summary>Ставит в очередь все отсутствующие и устаревшие карты выбранного источника.</summary>
     internal void UpdateAll()
     {
-        if (string.IsNullOrWhiteSpace(_state.Config.WorkshopPath))
+        bool source1Target = _state.Maps.Values.Any(map => map.Cloud is not null && map.Game is MapGames.Css or MapGames.Csgo);
+        if (string.IsNullOrWhiteSpace(_state.Config.WorkshopPath) && !source1Target)
         {
             DarkDialog.Show(this, Tr("no_path"), AppInfo.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -196,10 +201,20 @@ public sealed partial class MainForm
             PostToUi(() => BeginDownloadUi(qid, pid, source));
             try
             {
+                var workerMap = _state.Maps.GetValueOrDefault(pid);
+                string game = entry.Game ?? workerMap?.Game ?? MapGames.Cs2;
                 string destination = _state.Config.WorkshopPath;
+                if (game is MapGames.Css or MapGames.Csgo)
+                {
+                    destination = GameMapLibrary.FindGameFolder(game, _gameFolders)?.MapsDir ?? "";
+                    if (destination.Length == 0)
+                    {
+                        throw new InvalidOperationException(Tr("launch_reason_game_missing", ("game", MapGames.Label(game))));
+                    }
+                }
                 long? wsUpdated = _state.Maps.GetValueOrDefault(pid)?.WsUpdated;
-                await DownloadCoreAsync(pid, entry, destination, wsUpdated, cancel, qid).ConfigureAwait(false);
-                PostToUi(() => FinishDownloadUi(qid, pid, true, "", false, kind));
+                var marker = await DownloadCoreAsync(pid, entry, destination, wsUpdated, cancel, qid, game).ConfigureAwait(false);
+                PostToUi(() => FinishDownloadUi(qid, pid, true, "", false, kind, marker));
             }
             catch (OperationCanceledException)
             {
@@ -250,7 +265,7 @@ public sealed partial class MainForm
         _queueForm?.RefreshQueue();
     }
 
-    private void FinishDownloadUi(int qid, string pid, bool ok, string error, bool cancelled, string kind)
+    private void FinishDownloadUi(int qid, string pid, bool ok, string error, bool cancelled, string kind, MapInfo? marker = null)
     {
         if (_closing || IsDisposed)
         {
@@ -280,7 +295,22 @@ public sealed partial class MainForm
         _batchCurrent++;
         if (ok)
         {
-            _ = ScanLocalAsync(force: true, pid: pid);
+            var doneMap = _state.Maps.GetValueOrDefault(pid);
+            InvalidateEmbeddedMedia(pid);
+            if (doneMap is not null && marker is not null && string.Equals(marker.Id, pid, StringComparison.Ordinal))
+            {
+                // Сразу переносим данные бывшего маркера в живое состояние: фоновая запись
+                // снимка не должна успеть затереть их до завершения локального сканирования.
+                ApplyDownloadMarker(doneMap, marker);
+            }
+            if (doneMap is not null && (doneMap.Game is MapGames.Css or MapGames.Csgo || !pid.All(char.IsDigit)))
+            {
+                ScanGameMaps();
+            }
+            else
+            {
+                _ = ScanLocalAsync(force: true, pid: pid);
+            }
             string message;
             if (entryKind == "steam_update")
             {
@@ -331,6 +361,30 @@ public sealed partial class MainForm
         if (_detailWindows.TryGetValue(pid, out var window) && !window.IsDisposed)
         {
             window.RefreshFromMain();
+        }
+    }
+
+    // Переносит в живое состояние карты только что сохранённые в профиль данные загрузки.
+    // Название, автор, избранное и остальные поля карты не подменяются значениями документа.
+    private static void ApplyDownloadMarker(MapInfo target, MapInfo marker)
+    {
+        target.RawId = marker.RawId;
+        target.Game = MapGames.Cs2;
+        target.LocalKind = "workshop";
+        target.LocalPath = marker.LocalPath;
+        target.LocalTs = marker.LocalTs;
+        target.LocalSrc = marker.LocalSrc;
+        target.VersionTs = marker.VersionTs;
+        target.DownloadedAt = marker.DownloadedAt;
+        target.Archive = marker.Archive;
+        target.SourceUrl = marker.SourceUrl;
+        target.Method = marker.Method;
+        target.DlWsTs = marker.DlWsTs;
+        target.DownloadSource = marker.DownloadSource;
+        if (!string.IsNullOrWhiteSpace(marker.MapName))
+        {
+            target.MapName = marker.MapName;
+            target.MapSrc = marker.MapSrc;
         }
     }
 
@@ -534,13 +588,12 @@ public sealed partial class MainForm
     // ============================== скачивание файлов ========================
 
     /// <summary>Скачивает и устанавливает одну карту выбранным способом.</summary>
-    private async Task DownloadCoreAsync(string pid, CloudEntry entry, string destination,
-        long? wsUpdated, CancellationToken cancel, int qid)
+    private async Task<MapInfo?> DownloadCoreAsync(string pid, CloudEntry entry, string destination,
+        long? wsUpdated, CancellationToken cancel, int qid, string game)
     {
         if (entry.Source == "steam")
         {
-            await DownloadFromSteamAsync(pid, entry, destination, wsUpdated, cancel).ConfigureAwait(false);
-            return;
+            return await DownloadFromSteamAsync(pid, entry, destination, wsUpdated, cancel).ConfigureAwait(false);
         }
 
         string href;
@@ -558,7 +611,8 @@ public sealed partial class MainForm
             href = await yandex.HrefAsync(entry.Path ?? "/").ConfigureAwait(false);
         }
 
-        string part = Path.Combine(_paths.TempDownloads, $"{pid}.zip.part");
+        string safePid = GameMapLibrary.SafeFileKey(pid);
+        string part = Path.Combine(_paths.TempDownloads, $"{safePid}.zip.part");
         long total = entry.Size;
         long done = 0;
         var window = new Queue<(long Time, int Size)>();
@@ -613,8 +667,27 @@ public sealed partial class MainForm
             throw;
         }
 
-        string archivePath = Path.Combine(_paths.TempDownloads, $"{pid}.zip");
+        string archivePath = Path.Combine(_paths.TempDownloads, $"{safePid}.zip");
         File.Move(part, archivePath, overwrite: true);
+        if (game is MapGames.Css or MapGames.Csgo)
+        {
+            try
+            {
+                await InstallSource1ArchiveAsync(pid, entry, archivePath, game, destination, cancel).ConfigureAwait(false);
+            }
+            finally
+            {
+                try
+                {
+                    File.Delete(archivePath);
+                }
+                catch
+                {
+                    // Временный архив уберёт следующая очистка.
+                }
+            }
+            return null;
+        }
         PostToUi(() =>
         {
             string message = Tr("extracting", ("name", MapDisplayTitle(pid)));
@@ -637,6 +710,10 @@ public sealed partial class MainForm
         Directory.CreateDirectory(temporary);
         string? backup = null;
         string final = Path.Combine(destination, pid);
+        bool placedNew = false;
+        bool markerSaved = false;
+        MapInfo? marker = null;
+        byte[]? oldDocument = null;
         try
         {
             using (var archive = ZipFile.OpenRead(archivePath))
@@ -658,12 +735,11 @@ public sealed partial class MainForm
             }
             var info = CoreLib.ScanVpk(temporary);
             long version = entry.Modified ?? wsUpdated ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            CoreLib.WriteArchiveMarker(temporary, version, wsUpdated, info.MapName, entry.Url ?? "",
-                entry.Source ?? "yandex", entry.Name, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             if (cancel.IsCancellationRequested)
             {
                 throw new OperationCanceledException(cancel);
             }
+            oldDocument = Storage.ReadMapDocument(_paths, pid);
             if (Directory.Exists(final))
             {
                 backup = Path.Combine(destination, $"{pid}.old");
@@ -674,6 +750,12 @@ public sealed partial class MainForm
                 Directory.Move(final, backup);
             }
             Directory.Move(temporary, final);
+            placedNew = true;
+            // Маркер загрузки теперь живёт только в профиле NiceSlop. В папке Workshop
+            // не создаётся ни одного служебного файла, а старая версия карты ещё цела в backup.
+            marker = Storage.WriteDownloadMarker(_paths, final, pid, version, wsUpdated, info.MapName,
+                entry.Url ?? "", entry.Source ?? "yandex", entry.Name, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            markerSaved = true;
             if (backup is not null && Directory.Exists(backup))
             {
                 Directory.Delete(backup, true);
@@ -689,6 +771,10 @@ public sealed partial class MainForm
             TryDeleteDirectory(temporary);
             // При любой ошибке после переноса старой версии возвращаем её на место,
             // чтобы установленная карта не пропала.
+            if (placedNew && Directory.Exists(final))
+            {
+                TryDeleteDirectory(final);
+            }
             if (backup is not null && !Directory.Exists(final) && Directory.Exists(backup))
             {
                 try
@@ -700,6 +786,10 @@ public sealed partial class MainForm
                     // Если вернуть резервную копию не удалось, сообщение об ошибке
                     // загрузки всё равно дойдёт до пользователя.
                 }
+            }
+            if (markerSaved)
+            {
+                Storage.RestoreMapDocument(_paths, pid, oldDocument);
             }
             throw;
         }
@@ -714,6 +804,7 @@ public sealed partial class MainForm
                 PostLog($"{pid}: не удалось удалить временный архив", LogLevel.Warn);
             }
         }
+        return marker;
     }
 
     private static void TryDeleteDirectory(string path)
@@ -731,8 +822,31 @@ public sealed partial class MainForm
         }
     }
 
+    /// <summary>
+    /// Устанавливает zip с картой Source 1 в cstrike/maps или csgo/maps через общую транзакцию:
+    /// только BSP и одноимённые sidecar-файлы, резервная копия существующих, откат при ошибке.
+    /// Метаданные niceslop_info_&lt;id&gt; сохраняет Source1WebInstaller.
+    /// </summary>
+    private async Task InstallSource1ArchiveAsync(string pid, CloudEntry entry, string archivePath,
+        string game, string mapsDir, CancellationToken cancel)
+    {
+        _ = pid;
+        var target = _gameFolders.FirstOrDefault(folder => folder.Game == game &&
+            string.Equals(PathStandard.Key(folder.MapsDir), PathStandard.Key(mapsDir), StringComparison.Ordinal));
+        if (target is null)
+        {
+            throw new InvalidOperationException(Tr("launch_reason_game_missing", ("game", MapGames.Label(game))));
+        }
+        var outcome = await Task.Run(() => Source1WebInstaller.InstallArchive(archivePath, game, target, _paths, entry,
+            text => PostLog(text), cancel), cancel).ConfigureAwait(false);
+        if (!outcome.Ok)
+        {
+            throw new InvalidOperationException(outcome.ExtendedError());
+        }
+    }
+
     /// <summary>Загружает карту через анонимный SteamCMD и атомарно устанавливает её.</summary>
-    private async Task DownloadFromSteamAsync(string pid, CloudEntry entry, string destination,
+    private async Task<MapInfo?> DownloadFromSteamAsync(string pid, CloudEntry entry, string destination,
         long? wsUpdated, CancellationToken cancel)
     {
         void LogBackground(string text) => PostLog(text);
@@ -757,11 +871,22 @@ public sealed partial class MainForm
             {
                 throw new OperationCanceledException(cancel);
             }
-            SteamCmd.InstallWorkshopItem(installRoot, pid, destination, entry.Modified ?? wsUpdated);
-            if (!SteamCmd.InstalledMapReady(destination, pid))
+            // SteamCMD кладёт в папку 730 только файлы самой карты. Версия, источник и дата
+            // загрузки сохраняются в niceslop_info_<id> профиля NiceSlop.
+            long? downloadedWorkshopTs = entry.Modified ?? wsUpdated;
+            long version = downloadedWorkshopTs ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            MapInfo? marker = null;
+            SteamCmd.InstallWorkshopItem(installRoot, pid, destination, installedFolder =>
             {
-                throw new InvalidOperationException("map files were not found after install");
-            }
+                if (!SteamCmd.InstalledMapReady(destination, pid))
+                {
+                    throw new InvalidOperationException("map files were not found after install");
+                }
+                marker = Storage.WriteDownloadMarker(_paths, installedFolder, pid, version, downloadedWorkshopTs,
+                    mapName: "", sourceUrl: "steam", downloadSource: "steam", archiveName: null,
+                    downloadedAt: DateTimeOffset.UtcNow.ToUnixTimeSeconds(), method: "steamcmd-anonymous");
+            });
+            return marker;
         }
         finally
         {
@@ -773,8 +898,22 @@ public sealed partial class MainForm
 
     private bool GuardCs2()
     {
-        while (CoreLib.Cs2Running())
+        while (true)
         {
+            var probe = LaunchGuard.ProbeGame(MapGames.Cs2);
+            if (!probe.Known)
+            {
+                // Не смогли надёжно проверить процесс - не рискуем отправлять Steam команду.
+                string message = Tr("launch_reason_probe_failed", ("err", probe.Error));
+                LogError(message);
+                SetStatus(message);
+                DarkDialog.Show(this, message, Tr("launch_error_title"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            if (!probe.Running)
+            {
+                return true;
+            }
             var answer = DarkDialog.Show(this, Tr("cs2"), Tr("cs2_t"),
                 MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
             if (answer != DialogResult.Retry)
@@ -782,12 +921,40 @@ public sealed partial class MainForm
                 return false;
             }
         }
-        return true;
     }
 
     internal void DeleteOne(string pid)
     {
-        if (!_state.Maps.TryGetValue(pid, out var map) || string.IsNullOrWhiteSpace(_state.Config.WorkshopPath))
+        if (!_state.Maps.TryGetValue(pid, out var map))
+        {
+            return;
+        }
+        if (map.InfoBacked)
+        {
+            if (map.Builtin)
+            {
+                DarkDialog.Show(this, Tr("delete_builtin_note"), AppInfo.AppName, MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+            string file = map.LocalPath;
+            if (string.IsNullOrWhiteSpace(file) || (!File.Exists(file) && !Directory.Exists(file)))
+            {
+                return;
+            }
+            if (map.Game == MapGames.Cs2 && !GuardCs2())
+            {
+                return;
+            }
+            if (DarkDialog.Show(this, $"{map.Title}\n{file}", Tr("delete"), MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+            {
+                Log(Tr("log_delete_start", ("name", map.Title)));
+                _ = DeleteWorkerAsync(new List<string> { pid });
+            }
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_state.Config.WorkshopPath))
         {
             return;
         }
@@ -813,12 +980,12 @@ public sealed partial class MainForm
 
     internal void DeleteAll()
     {
-        var pids = _state.Maps.Values.Where(map => map.Installed).Select(map => map.Id).ToList();
+        var pids = _state.Maps.Values.Where(map => map.Installed && !map.Builtin).Select(map => map.Id).ToList();
         if (pids.Count == 0)
         {
             return;
         }
-        long size = _state.Maps.Values.Where(map => map.Installed).Sum(map => map.LocalSize);
+        long size = _state.Maps.Values.Where(map => map.Installed && !map.Builtin).Sum(map => map.LocalSize);
         int count = pids.Count;
         if (!GuardCs2())
         {
@@ -842,11 +1009,55 @@ public sealed partial class MainForm
 
     private async Task DeleteWorkerAsync(List<string> pids)
     {
-        string root = _state.Config.WorkshopPath;
         foreach (var pid in pids)
         {
             try
             {
+                if (!_state.Maps.TryGetValue(pid, out var map) || map.Builtin)
+                {
+                    continue;
+                }
+                if (map.InfoBacked)
+                {
+                    string localTarget = map.LocalPath;
+                    if (File.Exists(localTarget))
+                    {
+                        // Удаляем только личную карту: sidecar-файлы с тем же именем и части VPK,
+                        // причём основной файл последним, чтобы ошибка на побочном файле не оставила карту без основного.
+                        var related = GameMapLibrary.RelatedFiles(localTarget);
+                        var ordered = related.Where(file => !string.Equals(file, localTarget, StringComparison.OrdinalIgnoreCase))
+                            .Concat(related.Where(file => string.Equals(file, localTarget, StringComparison.OrdinalIgnoreCase))).ToList();
+                        await Task.Run(() =>
+                        {
+                            foreach (var file in ordered)
+                            {
+                                if (File.Exists(file))
+                                {
+                                    File.Delete(file);
+                                }
+                            }
+                        });
+                    }
+                    else if (Directory.Exists(localTarget))
+                    {
+                        await Task.Run(() => Directory.Delete(localTarget, true));
+                    }
+                    string marker = GameMapLibrary.InfoPath(map);
+                    if (marker.Length > 0 && File.Exists(marker))
+                    {
+                        try
+                        {
+                            await Task.Run(() => File.Delete(marker));
+                        }
+                        catch
+                        {
+                            // Основной файл уже удалён; оставшийся marker не считается ошибкой удаления карты.
+                        }
+                    }
+                    PostToUi(() => HandleDeleted(pid, true, ""));
+                    continue;
+                }
+                string root = _state.Config.WorkshopPath;
                 string target = Path.Combine(root, pid);
                 if (Directory.Exists(target))
                 {
@@ -872,6 +1083,17 @@ public sealed partial class MainForm
             _state.LocalCache.Remove(pid);
             if (_state.Maps.TryGetValue(pid, out var map))
             {
+                if (map.InfoBacked)
+                {
+                    _state.Maps.Remove(pid);
+                    _infoBackedIds.Remove(pid);
+                    BumpRevision(pid);
+                    Log(Tr("deleted", ("name", map.Title)));
+                    TouchCache();
+                    RequestFrame();
+                    CloseMapDetails(pid);
+                    return;
+                }
                 CoreLib.ClearLocalState(map);
                 CoreLib.RecomputeMode(map);
                 BumpRevision(pid);
@@ -884,10 +1106,16 @@ public sealed partial class MainForm
         else
         {
             Log(Tr("delete_fail", ("err", error)));
+            if (_state.Maps.TryGetValue(pid, out var failed))
+            {
+                failed.InfoError = Tr("delete_fail", ("err", error));
+                BumpRevision(pid);
+                RequestFrame();
+            }
         }
     }
 
-    // ============================== запуск CS2 ===============================
+    // ============================== запуск игры ==============================
 
     internal void LaunchGame(string pid)
     {
@@ -901,30 +1129,14 @@ public sealed partial class MainForm
             }
             return;
         }
-        // Если CS2 уже открыта, параметры запуска к ней не применятся; ждём,
-        // пока пользователь закроет игру сам, и не завершаем процесс игры.
-        while (CoreLib.Cs2Running())
+        _state.Maps.TryGetValue(pid, out var launchMap);
+        if (launchMap is null)
         {
-            var answer = DarkDialog.Show(this, Tr("launch_cs2_text"), Tr("launch_cs2_title"),
-                MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
-            if (answer != DialogResult.Retry)
-            {
-                Log(Tr("launch_cs2_title"));
-                return;
-            }
-        }
-        (ok, reason) = LaunchAvailability(pid);
-        if (!ok)
-        {
-            if (reason.Length > 0)
-            {
-                Log(reason);
-                SetStatus(reason);
-            }
             return;
         }
-        string name = SelectedMapName(pid);
-        if (IsSkyboxName(name))
+        bool localLaunch = launchMap.InfoBacked;
+        string name = localLaunch ? launchMap.MapName : SelectedMapName(pid);
+        if (!localLaunch && IsSkyboxName(name))
         {
             if (DarkDialog.Show(this, Tr("skybox_launch_text", ("name", name)), Tr("skybox_launch_title"),
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
@@ -933,7 +1145,7 @@ public sealed partial class MainForm
                 return;
             }
         }
-        else if (_state.Maps.TryGetValue(pid, out var map) && PrefabNames(map).Contains(name))
+        else if (!localLaunch && PrefabNames(launchMap).Contains(name))
         {
             if (DarkDialog.Show(this, Tr("prefab_launch_text", ("name", name)), Tr("prefab_launch_title"),
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
@@ -942,45 +1154,103 @@ public sealed partial class MainForm
                 return;
             }
         }
+        string game = localLaunch ? launchMap.Game : MapGames.Cs2;
         string steam = CoreLib.FindSteamExe();
+        string workingDirectory = Path.GetDirectoryName(steam) ?? "";
         List<string> command;
         try
         {
-            command = CoreLib.BuildLaunchCommand(steam, pid, name);
+            if (string.IsNullOrEmpty(steam))
+            {
+                string steamMissing = Tr("launch_reason_steam_missing");
+                Log(steamMissing);
+                SetStatus(steamMissing);
+                return;
+            }
+            if (localLaunch)
+            {
+                var install = GameMapLibrary.FindInstall(launchMap, _gameFolders);
+                if (install is null)
+                {
+                    string missing = Tr("launch_reason_game_missing", ("game", MapGames.Label(game)));
+                    Log(missing);
+                    SetStatus(missing);
+                    return;
+                }
+                command = GameMapLibrary.BuildLaunchCommand(install, game, steam, name);
+            }
+            else
+            {
+                command = CoreLib.BuildLaunchCommand(steam, pid, name);
+            }
+            // Обязательное правило: только steam.exe, свой App ID и -insecure строго до +map.
+            LaunchGuard.ValidateInsecureCommand(game, command);
         }
         catch (Exception error)
         {
-            string message = Tr("log_launch_error", ("err", error.Message));
-            Log(message);
+            bool insecure = error.Message.Contains("insecure", StringComparison.OrdinalIgnoreCase);
+            string message = insecure ? Tr("launch_reason_insecure") : Tr("log_launch_error", ("err", error.Message));
+            LogError(message);
             SetStatus(message);
             return;
         }
         Log(Tr("log_launch_start", ("map", name)));
-        try
+        // Процесс проверяется до любой команды Steam. При запущенной игре показывается только
+        // диалог "уже запущена"; Process.Start в этом случае не вызывается.
+        var outcome = LaunchGuard.Start(
+            game,
+            command,
+            workingDirectory,
+            probe: g => LaunchGuard.ProbeGame(g),
+            onRunning: _ =>
+            {
+                string title = Tr("launch_running_title", ("game", MapGames.Label(game)));
+                string text = Tr("launch_running_text", ("game", MapGames.Label(game)));
+                var answer = DarkDialog.Show(this, text, title, MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
+                if (answer != DialogResult.Retry)
+                {
+                    Log(title);
+                    return false;
+                }
+                return true;
+            },
+            start: info => Process.Start(info));
+        switch (outcome.Status)
         {
-            var startInfo = new ProcessStartInfo
+            case LaunchOutcomeStatus.Started:
             {
-                FileName = command[0],
-                UseShellExecute = false,
-                WorkingDirectory = Path.GetDirectoryName(steam) ?? "",
-            };
-            foreach (var argument in command.Skip(1))
-            {
-                startInfo.ArgumentList.Add(argument);
+                string done = Tr("log_launch_done", ("map", name));
+                Log(done);
+                SetStatus(done);
+                break;
             }
-            Process.Start(startInfo);
+            case LaunchOutcomeStatus.AlreadyRunningCancelled:
+                break;
+            case LaunchOutcomeStatus.ProbeFailed:
+            {
+                string message = Tr("launch_reason_probe_failed", ("err", outcome.Error));
+                LogError(message);
+                SetStatus(message);
+                DarkDialog.Show(this, message, Tr("launch_error_title"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                break;
+            }
+            case LaunchOutcomeStatus.Invalid:
+            {
+                bool insecure = outcome.Error.Contains("insecure", StringComparison.OrdinalIgnoreCase);
+                string message = insecure ? Tr("launch_reason_insecure") : Tr("log_launch_error", ("err", outcome.Error));
+                LogError(message);
+                SetStatus(message);
+                break;
+            }
+            default:
+            {
+                string message = Tr("log_launch_error", ("err", outcome.Error));
+                LogError(message);
+                SetStatus(message);
+                DarkDialog.Show(this, outcome.Error, Tr("launch_error_title"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                break;
+            }
         }
-        catch (Exception error)
-        {
-            string message = Tr("log_launch_error", ("err", error.Message));
-            Log(message);
-            SetStatus(message);
-            DarkDialog.Show(this, error.Message, Tr("launch_error_title"), MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-        string done = Tr("log_launch_done", ("map", name));
-        Log(done);
-        SetStatus(done);
     }
 
     // ============================== папки и ссылки ===========================
@@ -1004,10 +1274,49 @@ public sealed partial class MainForm
 
     internal void OpenDataFolder() => OpenDirectory(_paths.Base, "log_data_folder_open");
 
+    internal void OpenSearchFolder(string path)
+    {
+        path = PathStandard.NormalizeExisting(path);
+        if (path.Length == 0 || !Directory.Exists(path))
+        {
+            DarkDialog.Show(this, Tr("folder_missing") + $"\n{path}", AppInfo.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+            Log($"explorer: {path}");
+        }
+        catch (Exception error)
+        {
+            DarkDialog.Show(this, error.Message, AppInfo.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
     internal void OpenLanguagesFolder() => OpenDirectory(_paths.Languages, "log_languages_folder_open");
 
     internal void OpenFolder(string? pid = null)
     {
+        if (pid is not null && _state.Maps.TryGetValue(pid, out var localMap) && localMap.InfoBacked &&
+            !string.IsNullOrWhiteSpace(localMap.LocalPath))
+        {
+            string localDir = Directory.Exists(localMap.LocalPath)
+                ? localMap.LocalPath
+                : Path.GetDirectoryName(localMap.LocalPath) ?? "";
+            if (Directory.Exists(localDir))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo { FileName = localDir, UseShellExecute = true });
+                    Log($"explorer: {localDir}");
+                }
+                catch (Exception error)
+                {
+                    DarkDialog.Show(this, error.Message, AppInfo.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+            return;
+        }
         if (string.IsNullOrWhiteSpace(_state.Config.WorkshopPath))
         {
             DarkDialog.Show(this, Tr("no_path"), AppInfo.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1282,7 +1591,7 @@ public sealed partial class MainForm
         Log(Tr("log_detail_open", ("title", MapDisplayTitle(pid))));
         var form = new MapDetailsForm(this, pid);
         _detailWindows[pid] = form;
-        PrepareOwned(form, "map", 660, 520, rememberPosition: true);
+        PrepareOwned(form, "map", 660, 860, rememberPosition: true);
         form.Show(this);
     }
 
@@ -1337,7 +1646,9 @@ public sealed partial class MainForm
         _searchTimer.Stop();
         _saveTimer.Stop();
         _clockTimer.Stop();
+        _mediaTimer.Stop();
         _scanCts?.Cancel();
+        _gameScanCts?.Cancel();
         try
         {
             // При самом выходе из программы отмену подаём синхронно, чтобы

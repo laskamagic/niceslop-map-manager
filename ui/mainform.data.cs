@@ -137,8 +137,8 @@ public sealed partial class MainForm
     private MapRow BuildRow(MapInfo map)
     {
         string state = CoreLib.StatusOf(map, _state.Config.SizeMatchPercent, _state.Config.SizeMatchMinBytes);
-        string modeKey = map.Mode is "ZE" or "ZM" or "MG" ? map.Mode : "OTHER";
-        string modeText = modeKey == "OTHER" ? ModeText("OTHER") : modeKey;
+        string modeKey = CoreLib.IsMode(map.Mode) ? map.Mode : "OTHER";
+        string modeText = ModeText(modeKey);
         var names = AllMapNames(map);
         string mapText = !string.IsNullOrEmpty(map.MapName)
             ? map.MapName
@@ -152,15 +152,16 @@ public sealed partial class MainForm
             ? map.LocalSize
             : (map.WsSize > 0 ? map.WsSize : (map.Cloud?.Size ?? 0));
         bool busy = _pending.Contains(map.Id) || _activePid == map.Id;
-        // В режиме источника статус показываем в понятном виде: скачана карта
-        // или нет (цвет метки при этом остаётся цветом фактического состояния).
-        string statusText = _sourceFilter is not null
-            ? Tr(map.Installed ? "st_downloaded" : "st_not_downloaded")
-            : StatusText(state);
+        // Источник не подменяет статус: везде используется единая система состояний карты.
+        string statusText = StatusText(state);
         return new MapRow
         {
             Id = map.Id,
-            Title = string.IsNullOrEmpty(map.Title) ? $"ID {map.Id}" : map.Title,
+            Title = MapTitleOf(map),
+            GameKey = MapGames.IsKnown(map.Game) ? map.Game : MapGames.Cs2,
+            GameText = MapGames.Label(MapGames.IsKnown(map.Game) ? map.Game : MapGames.Cs2),
+            ShowId = ShowMapId(map),
+            Preview = GetDisplayImage(map.Id, 88, 64),
             ModeKey = modeKey,
             ModeText = modeText,
             StatusKey = state,
@@ -245,6 +246,7 @@ public sealed partial class MainForm
             "ok" => Tr("st_ok"),
             "update" => Tr("st_update"),
             "unverified" => Tr("st_unverified"),
+            "local" => Tr("st_local"),
             _ => Tr("st_missing"),
         };
     }
@@ -285,7 +287,7 @@ public sealed partial class MainForm
 
     /// <summary>
     /// Источник карты: запись текущего каталога, а для установленных карт вне
-    /// каталога — отметка источника скачивания из маркера niceslop_info.json.
+    /// каталога - отметка источника скачивания из маркера niceslop_info.json.
     /// </summary>
     internal string MapSourceOf(MapInfo map)
     {
@@ -348,16 +350,45 @@ public sealed partial class MainForm
     /// <summary>Заголовок карты для диалогов и журнала.</summary>
     internal string MapDisplayTitle(string pid)
     {
-        if (_state.Maps.TryGetValue(pid, out var map) && !string.IsNullOrEmpty(map.Title))
+        if (_state.Maps.TryGetValue(pid, out var map))
         {
-            return map.Title;
+            return MapTitleOf(map);
         }
         return $"ID {pid}";
     }
 
+    /// <summary>
+    /// Показывать ли ID карты. Это ID addon-карты: только Workshop и карты, установленные в CS2.
+    /// У BSP-карт CSS/CS:GO и у личных VPK собственного addon ID нет.
+    /// </summary>
+    internal bool ShowMapId(MapInfo map)
+    {
+        return MapGames.HasAddonId(map, _gameFolders);
+    }
+
+    /// <summary>Заголовок карты без искусственного "ID ..." там, где addon ID не существует.</summary>
+    internal string MapTitleOf(MapInfo map)
+    {
+        bool placeholder = string.IsNullOrWhiteSpace(map.Title) ||
+                           (map.Title.StartsWith("ID ", StringComparison.Ordinal) && map.Title.EndsWith(map.Id, StringComparison.Ordinal));
+        if (!placeholder || ShowMapId(map))
+        {
+            return string.IsNullOrWhiteSpace(map.Title) ? $"ID {map.Id}" : map.Title;
+        }
+        if (!string.IsNullOrWhiteSpace(map.RawId))
+        {
+            return map.RawId;
+        }
+        if (!string.IsNullOrWhiteSpace(map.MapName))
+        {
+            return map.MapName;
+        }
+        return Path.GetFileNameWithoutExtension(map.LocalPath ?? "") is { Length: > 0 } fallback ? fallback : map.Id;
+    }
+
     // ============================== пагинация ================================
 
-    /// <summary>Строит кнопки страниц и подпись «Страница X из Y».</summary>
+    /// <summary>Строит кнопки страниц и подпись "Страница X из Y".</summary>
     private void UpdatePagination()
     {
         if (_pageControls is null || _pageControls.IsDisposed)
@@ -387,16 +418,18 @@ public sealed partial class MainForm
         var prev = new FlatButton(Tr("page_prev"), FlatButtonKind.Page)
         {
             AutoSize = false,
-            Size = new Size(34, 26),
+        Size = new Size(34, 26),
+            MinimumSize = Size.Empty,
+            Padding = new Padding(0),
             Font = Theme.Button,
             TextAlign = ContentAlignment.MiddleCenter,
-            Margin = new Padding(2, 2, 2, 0),
+            Margin = new Padding(2, 5, 2, 5),
             Enabled = _page > 1,
         };
         int previousPage = _page - 1;
         prev.Click += (_, _) => GoToPage(previousPage);
         _pageControls.Controls.Add(prev);
-        // Показываем до семи страниц без пропусков, а при большем числе —
+        // Показываем до семи страниц без пропусков, а при большем числе -
         // окно из пяти соседних номеров. Пропусков и многоточий нет: номер
         // всегда читается как обычная кнопка, а к краям ведут стрелки.
         int firstShown;
@@ -414,15 +447,17 @@ public sealed partial class MainForm
         for (int pageNumber = firstShown; pageNumber <= lastShown; pageNumber++)
         {
             // Все кнопки страниц одного вида Page: активная отличается цветом
-            // через SetActive, а не «акцентным» типом кнопки, из-за которого
-            // номер рисовался с многоточием («1...»).
+            // через SetActive, а не "акцентным" типом кнопки, из-за которого
+            // номер рисовался с многоточием ("1...").
             var button = new FlatButton(pageNumber.ToString(), FlatButtonKind.Page)
             {
                 AutoSize = false,
                 Size = new Size(34, 26),
+                MinimumSize = Size.Empty,
+                Padding = new Padding(0),
                 Font = Theme.Button,
                 TextAlign = ContentAlignment.MiddleCenter,
-                Margin = new Padding(2, 2, 2, 0),
+                Margin = new Padding(2, 5, 2, 5),
             };
             button.SetActive(pageNumber == _page);
             // Захватываем отдельную копию номера: в цикле for переменная одна
@@ -435,22 +470,27 @@ public sealed partial class MainForm
         {
             AutoSize = false,
             Size = new Size(34, 26),
+            MinimumSize = Size.Empty,
+            Padding = new Padding(0),
             Font = Theme.Button,
             TextAlign = ContentAlignment.MiddleCenter,
-            Margin = new Padding(2, 2, 2, 0),
+            Margin = new Padding(2, 5, 2, 5),
             Enabled = _page < _pageCount,
         };
         int nextPage = _page + 1;
         next.Click += (_, _) => GoToPage(nextPage);
         _pageControls.Controls.Add(next);
+        int infoWidth = TextRenderer.MeasureText(info, Theme.Small).Width + 4;
         var infoLabel = new Label
         {
             Text = info,
-            AutoSize = true,
+            AutoSize = false,
+            Size = new Size(infoWidth, 26),
             ForeColor = Theme.Sub,
             BackColor = Theme.Bg,
             Font = Theme.Small,
-            Margin = new Padding(8, 6, 6, 0),
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(8, 5, 6, 5),
         };
         _pageControls.Controls.Add(infoLabel);
         _pageControls.ResumeLayout();
@@ -466,10 +506,12 @@ public sealed partial class MainForm
         }
         _pageControls.PerformLayout();
         _pageControls.Left = Math.Max(0, _pageBar.ClientSize.Width - _pageControls.Width - 2);
-        _pageControls.Top = 4;
+        // Кнопки 26 px и одинаковые верхний/нижний отступы центрируют всю строку
+        // по высоте панели; нижний зазор оставляет градиентную линию видимой.
+        _pageControls.Top = 0;
         // Строка счётчиков не должна заходить на кнопки страниц: раньше при
         // длинном тексте она перекрывала левую часть пагинации и перехватывала
-        // клики по стрелке «назад» и предыдущим номерам.
+        // клики по стрелке "назад" и предыдущим номерам.
         if (_countLabel is not null && !_countLabel.IsDisposed)
         {
             int available = _pageControls.Left - _countLabel.Left - 12;
@@ -543,7 +585,7 @@ public sealed partial class MainForm
         }
     }
 
-    /// <summary>Создаёт элементы групп и секции «Источники» заново (только при смене состава).</summary>
+    /// <summary>Создаёт элементы групп и секции "Источники" заново (только при смене состава).</summary>
     private void RebuildGroupControls(List<string> sources, string structure)
     {
         foreach (Control control in _groupsFlow.Controls.Cast<Control>().ToList())
@@ -640,7 +682,7 @@ public sealed partial class MainForm
             _groupLimitNote = null;
         }
 
-        // Секция «Источники» в самом низу левой панели.
+        // Секция "Источники" в самом низу левой панели.
         _sourcesSeparator = new Panel
         {
             Width = width,
@@ -1012,7 +1054,7 @@ public sealed partial class MainForm
         UpdateCounts();
         if (_favoriteOnly)
         {
-            // В фильтре «Избранное» карта появилась или исчезла — нужен новый набор строк.
+            // В фильтре "Избранное" карта появилась или исчезла - нужен новый набор строк.
             RequestFrame();
         }
         else
@@ -1104,9 +1146,11 @@ public sealed partial class MainForm
     internal List<(string Key, List<string> Names)> NameSections(MapInfo map)
     {
         var sections = new List<(string Key, List<string> Names)>();
+        bool bsp = string.Equals(Path.GetExtension(map.LocalPath ?? ""), ".bsp", StringComparison.OrdinalIgnoreCase) ||
+                   map.LocalKind is "core-bsp" or "bsp-file";
         var pairs = new (string Key, List<string> Names)[]
         {
-            ("bsp_names_n", NormalMapNames(map)),
+            (bsp ? "bsp_file_names_n" : "bsp_names_n", NormalMapNames(map)),
             ("skybox_names_n", SkyboxNames(map)),
             ("prefab_names_n", PrefabNames(map)),
         };
@@ -1184,6 +1228,40 @@ public sealed partial class MainForm
         {
             return (false, Tr("launch_reason_not_installed"));
         }
+        if (map.InfoBacked)
+        {
+            string localName = map.MapName ?? "";
+            if (localName.Length == 0 || !CoreLib.IsValidMapName(localName))
+            {
+                return (false, Tr("launch_reason_no_name"));
+            }
+            if (!MapGames.IsKnown(map.Game))
+            {
+                return (false, Tr("launch_reason_game_missing", ("game", MapGames.Label(map.Game))));
+            }
+            var install = GameMapLibrary.FindInstall(map, _gameFolders);
+            if (install is null)
+            {
+                return (false, Tr("launch_reason_game_missing", ("game", MapGames.Label(map.Game))));
+            }
+            string steam = CoreLib.FindSteamExe();
+            if (string.IsNullOrEmpty(steam))
+            {
+                return (false, Tr("launch_reason_steam_missing"));
+            }
+            try
+            {
+                // Кнопка активна только если собирается допустимая команда Steam с -insecure до +map.
+                GameMapLibrary.BuildLaunchCommand(install, map.Game, steam, localName);
+            }
+            catch (ArgumentException error)
+            {
+                return (false, error.Message.Contains("insecure", StringComparison.OrdinalIgnoreCase)
+                    ? Tr("launch_reason_insecure")
+                    : Tr("launch_reason_game_missing", ("game", MapGames.Label(map.Game))));
+            }
+            return (true, "");
+        }
         if (!pid.All(char.IsDigit))
         {
             return (false, Tr("launch_reason_no_id"));
@@ -1202,9 +1280,16 @@ public sealed partial class MainForm
 
     internal bool CanDownload(string pid)
     {
-        return _state.Maps.TryGetValue(pid, out var map) && map.Cloud is not null &&
-               !string.IsNullOrWhiteSpace(_state.Config.WorkshopPath) &&
-               !_pending.Contains(pid) && _activePid != pid;
+        if (!_state.Maps.TryGetValue(pid, out var map) || map.Cloud is null ||
+            _pending.Contains(pid) || _activePid == pid)
+        {
+            return false;
+        }
+        if (map.Game is MapGames.Css or MapGames.Csgo)
+        {
+            return _gameFolders.Any(folder => folder.Game == map.Game);
+        }
+        return !string.IsNullOrWhiteSpace(_state.Config.WorkshopPath);
     }
 
     /// <summary>Идёт ли для карты загрузка или обновление прямо сейчас.</summary>
@@ -1217,6 +1302,16 @@ public sealed partial class MainForm
     {
         var cloud = map.Cloud;
         long localSize = map.LocalSize;
+        string location = MapFileLocation(map);
+        string locationLine = $"{Tr("map_file")}: {(location.Length > 0 ? location : "?")}";
+        if (map.InfoBacked)
+        {
+            string localOnly = $"{Tr("size_local")}: {(localSize > 0 ? CoreLib.Human(localSize) : "???")}  ·  " +
+                               $"{Tr("local_ver")}: {CoreLib.Fdate(map.LocalTs, "???")}";
+            // Игра уже показана отдельной строкой выше; внизу оставляем источник и путь.
+            string sourceLine = $"{Tr("download_source")}: {DownloadSourceText(map)}";
+            return new List<string> { localOnly, sourceLine, locationLine };
+        }
         long steamSize = map.WsSize;
         long archiveSize = cloud?.Size ?? 0;
         string localLine = $"{Tr("size_local")}: {(localSize > 0 ? CoreLib.Human(localSize) : "???")}  ·  " +
@@ -1229,7 +1324,42 @@ public sealed partial class MainForm
         }
         string archiveLine = $"{Tr("size_cloud")}: {(archiveSize > 0 ? CoreLib.Human(archiveSize) : "???")}  ·  " +
                              $"{Tr("cloud_ver")}: {CoreLib.Fdate(cloud?.Modified, "???")}";
-        return new List<string> { localLine, steamLine, archiveLine };
+        return includeAdded
+            ? new List<string> { localLine, steamLine, locationLine, archiveLine }
+            : new List<string> { localLine, steamLine, locationLine };
+    }
+
+    /// <summary>Полный путь к установленному файлу карты: VPK для CS2 или BSP/VPK для локальной карты.</summary>
+    internal string MapFileLocation(MapInfo map)
+    {
+        if (!string.IsNullOrWhiteSpace(map.LocalPath))
+        {
+            string local = PathStandard.NormalizeExisting(map.LocalPath);
+            if (File.Exists(local))
+            {
+                return local;
+            }
+            if (Directory.Exists(local))
+            {
+                if (!string.IsNullOrWhiteSpace(map.VpkName))
+                {
+                    string vpk = PathStandard.Normalize(Path.Combine(local, map.VpkName));
+                    if (File.Exists(vpk))
+                    {
+                        return vpk;
+                    }
+                }
+                return local;
+            }
+        }
+        if (map.Id.Length > 0 && map.Id.All(char.IsDigit) && !string.IsNullOrWhiteSpace(_state.Config.WorkshopPath))
+        {
+            string folder = PathStandard.Normalize(Path.Combine(_state.Config.WorkshopPath, map.Id));
+            return string.IsNullOrWhiteSpace(map.VpkName)
+                ? folder
+                : PathStandard.Normalize(Path.Combine(folder, map.VpkName));
+        }
+        return "";
     }
 
     /// <summary>Человеческое описание источника установленной копии.</summary>
@@ -1245,6 +1375,9 @@ public sealed partial class MainForm
             "steam" => "download_source_steam",
             "yandex" => "download_source_yandex",
             "web" => "download_source_web",
+            "game" => "download_source_game",
+            "local" => "download_source_local",
+            "installed" => "download_source_installed",
             _ => "download_source_unknown",
         };
         return Tr(key);
@@ -1254,9 +1387,23 @@ public sealed partial class MainForm
     internal string NoteFor(MapInfo map, string state)
     {
         var cloud = map.Cloud;
+        // Ошибка записи niceslop_info важнее прочих заметок: метаданные могли не сохраниться.
+        if (!string.IsNullOrEmpty(map.InfoError))
+        {
+            return map.InfoError;
+        }
         if (!string.IsNullOrEmpty(map.Problem))
         {
             return map.Problem;
+        }
+        // Ошибки чтения файлов карты (занят, повреждён, нет прав) показываются в карточке.
+        if (map.ScanErrors is { Count: > 0 })
+        {
+            return string.Join("\n", map.ScanErrors);
+        }
+        if (map.InfoBacked)
+        {
+            return "";
         }
         if (map.Installed && map.HasVpk && string.IsNullOrEmpty(map.MapName) && map.Prefabs.Count > 0)
         {
@@ -1290,6 +1437,220 @@ public sealed partial class MainForm
     }
 
     // ============================== миниатюры ================================
+
+    // Один кадр общего слайдшоу: 0 - обложка, 1 - кадр VPK, 2 - радар.
+    private readonly record struct MediaFrame(int Kind, int Index);
+
+    /// <summary>
+    /// Откуда читать встроенные кадры и радар: папка Workshop или конкретный VPK-файл.
+    /// Для BSP-карт встроенных материалов VPK нет.
+    /// </summary>
+    internal string EmbeddedMediaSource(MapInfo map)
+    {
+        if (map.LocalKind == "workshop" || (map.Id.Length > 0 && map.Id.All(char.IsDigit)))
+        {
+            if (string.IsNullOrWhiteSpace(_state.Config.WorkshopPath))
+            {
+                return "";
+            }
+            string folder = Path.Combine(_state.Config.WorkshopPath, map.Id);
+            return Directory.Exists(folder) ? folder : "";
+        }
+        string path = map.LocalPath ?? "";
+        return Path.GetExtension(path).Equals(".vpk", StringComparison.OrdinalIgnoreCase) && File.Exists(path) ? path : "";
+    }
+
+    // Список доступных изображений карты в постоянном порядке: обложка, кадры, радар.
+    private List<MediaFrame> MediaFrames(string pid)
+    {
+        var frames = new List<MediaFrame>();
+        if (Storage.ExistingImagePath(_paths, pid) is not null)
+        {
+            frames.Add(new MediaFrame(0, 0));
+        }
+        var media = GetEmbeddedMedia(pid);
+        if (media is not null)
+        {
+            for (int index = 0; index < media.Screenshots.Count; index++)
+            {
+                frames.Add(new MediaFrame(1, index));
+            }
+            for (int index = 0; index < media.Radars.Count; index++)
+            {
+                frames.Add(new MediaFrame(2, index));
+            }
+        }
+        return frames;
+    }
+
+    // Кэш встроенных материалов с фоновой загрузкой. Папки игры только читаются.
+    private LocalMapMedia? GetEmbeddedMedia(string pid)
+    {
+        if (_embeddedMedia.TryGetValue(pid, out var ready))
+        {
+            return ready.Count > 0 ? ready : null;
+        }
+        if (_mediaLoading.Contains(pid) || !_state.Maps.TryGetValue(pid, out var map))
+        {
+            return null;
+        }
+        string source = EmbeddedMediaSource(map);
+        if (source.Length == 0)
+        {
+            _embeddedMedia[pid] = new LocalMapMedia();
+            return null;
+        }
+        _mediaLoading.Add(pid);
+        string preferred = map.MapName ?? "";
+        _ = LoadEmbeddedMediaAsync(pid, source, preferred);
+        return null;
+    }
+
+    private async Task LoadEmbeddedMediaAsync(string pid, string source, string preferred)
+    {
+        await _mediaGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var loaded = await Task.Run(() =>
+                File.Exists(source) && Path.GetExtension(source).Equals(".vpk", StringComparison.OrdinalIgnoreCase)
+                    ? LocalMapMedia.LoadFile(source, preferred)
+                    : LocalMapMedia.Load(source, preferred)).ConfigureAwait(false);
+            PostToUi(() =>
+            {
+                _mediaLoading.Remove(pid);
+                if (_closing || IsDisposed)
+                {
+                    return;
+                }
+                _embeddedMedia[pid] = loaded;
+                if (loaded.HadErrors)
+                {
+                    LogWarn(Tr("log_local_media_error", ("pid", pid)));
+                }
+                _mapView?.Invalidate();
+                RequestFrame();
+                RefreshDetailPanel();
+            });
+        }
+        catch (Exception error)
+        {
+            PostToUi(() =>
+            {
+                _mediaLoading.Remove(pid);
+                _embeddedMedia[pid] = new LocalMapMedia();
+                LogWarn($"{Tr("log_local_media_error", ("pid", pid))}: {error.Message}");
+            });
+        }
+        finally
+        {
+            _mediaGate.Release();
+        }
+    }
+
+    /// <summary>Забывает медиа карты после обновления файлов, чтобы кадры и радар прочитались заново.</summary>
+    private void InvalidateEmbeddedMedia(string pid)
+    {
+        _embeddedMedia.Remove(pid);
+        foreach (var key in _mediaRenderCache.Keys.Where(item => item.StartsWith(pid + "|", StringComparison.Ordinal)).ToList())
+        {
+            _mediaRenderCache.Remove(key);
+        }
+    }
+
+    /// <summary>Следующий такт общего слайдшоу: список, карточки, правая панель и окна подробностей.</summary>
+    private void AdvanceMediaShow()
+    {
+        if (_closing || IsDisposed)
+        {
+            return;
+        }
+        _mediaTick++;
+        if (_viewMode == "list")
+        {
+            RequestFrame();
+        }
+        else
+        {
+            _mapView?.Invalidate();
+        }
+        RefreshDetailPanel();
+        foreach (var window in _detailWindows.Values)
+        {
+            if (!window.IsDisposed)
+            {
+                window.AdvanceMediaShow();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Текущее изображение карты для списка, карточек и правой панели. Если обложки нет или
+    /// подошёл её такт, показываются встроенные кадры и радар; все изображения вписываются в размер.
+    /// </summary>
+    internal Image? GetDisplayImage(string pid, int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return null;
+        }
+        var frames = MediaFrames(pid);
+        if (frames.Count == 0)
+        {
+            return null;
+        }
+        var frame = frames[_mediaTick % frames.Count];
+        if (frame.Kind == 0)
+        {
+            return GetThumbnail(pid, width, height);
+        }
+        LocalMapImage? data = null;
+        var media = _embeddedMedia.GetValueOrDefault(pid);
+        if (media is not null)
+        {
+            data = frame.Kind == 1
+                ? media.Screenshots.ElementAtOrDefault(frame.Index)
+                : media.Radars.ElementAtOrDefault(frame.Index);
+        }
+        if (data is null)
+        {
+            return null;
+        }
+        string key = $"{pid}|{frame.Kind}|{frame.Index}|{width}x{height}";
+        if (_mediaRenderCache.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+        try
+        {
+            using var stream = new MemoryStream(data.Data, writable: false);
+            using var source = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: true);
+            var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+            using (var graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.Clear(data.Kind == LocalMediaKind.Radar && data.UseLightBackdrop
+                    ? Color.FromArgb(221, 229, 235)
+                    : Theme.Field);
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                graphics.CompositingQuality = CompositingQuality.HighQuality;
+                float scale = Math.Min(width / (float)source.Width, height / (float)source.Height);
+                float drawW = source.Width * scale;
+                float drawH = source.Height * scale;
+                graphics.DrawImage(source, new RectangleF((width - drawW) / 2f, (height - drawH) / 2f, drawW, drawH));
+            }
+            if (_mediaRenderCache.Count > 480)
+            {
+                // Старые растры отдаём сборщику мусора: PictureBox мог ещё держать один из них.
+                _mediaRenderCache.Clear();
+            }
+            _mediaRenderCache[key] = bitmap;
+            return bitmap;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Возвращает обложку карты, вписанную в заданный размер (обрезка по центру).</summary>
     internal Image? GetThumbnail(string pid, int width, int height)
@@ -1364,6 +1725,7 @@ public sealed partial class MainForm
     /// <summary>Сбрасывает кэш миниатюр карты после загрузки нового превью.</summary>
     private void InvalidateThumbnails(string pid)
     {
+        InvalidateEmbeddedMedia(pid);
         string prefix = pid + "|";
         var shown = _detailView is not null && !_detailView.Cover.IsDisposed ? _detailView.Cover.Image : null;
         foreach (var key in _thumbCache.Keys.Where(item => item.StartsWith(prefix, StringComparison.Ordinal)).ToList())
@@ -1457,7 +1819,9 @@ public sealed partial class MainForm
     /// <summary>Вычисляет высоту перенесённого текста подписи для ширины панели.</summary>
     private static int DetailLabelHeight(string text, Font font, int width)
     {
-        var measured = TextRenderer.MeasureText(string.IsNullOrEmpty(text) ? " " : text, font,
+        // Длинные пути и имена без пробелов переносятся посимвольно: высота считается по перенесённому тексту.
+        string wrapped = TextWrap.WrapForWidth(text, font, width);
+        var measured = TextRenderer.MeasureText(string.IsNullOrEmpty(wrapped) ? " " : wrapped, font,
             new Size(width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding |
                                           TextFormatFlags.TextBoxControl);
         return Math.Max(font.Height + 2, measured.Height + 4);
@@ -1466,10 +1830,11 @@ public sealed partial class MainForm
     /// <summary>Обновляет текст, цвет, шрифт и высоту подписи, если они изменились.</summary>
     private static void SetDetailLabel(Label label, string text, Color color, Font font, int width)
     {
+        string wrapped = TextWrap.WrapForWidth(text, font, width);
         bool changed = false;
-        if (label.Text != text)
+        if (label.Text != wrapped)
         {
-            label.Text = text;
+            label.Text = wrapped;
             changed = true;
         }
         if (label.ForeColor != color)
@@ -1615,7 +1980,7 @@ public sealed partial class MainForm
         {
             ColumnCount = 2,
             RowCount = 4,
-            Height = 148,
+            Height = 144,
             BackColor = Theme.Head,
             Margin = new Padding(0),
             Padding = new Padding(0),
@@ -1640,7 +2005,21 @@ public sealed partial class MainForm
             return button;
         }
         view.Download = ActionButton(true, false, () => { if (_detailView is not null) QueueOne(_detailView.Pid); });
-        view.Refresh = ActionButton(false, false, () => { if (_detailView is not null) RefreshMapMeta(_detailView.Pid); });
+        view.Refresh = ActionButton(false, false, () =>
+        {
+            if (_detailView is null)
+            {
+                return;
+            }
+            if (_state.Maps.TryGetValue(_detailView.Pid, out var detailMap) && detailMap.InfoBacked)
+            {
+                ScanGameMaps();
+            }
+            else
+            {
+                RefreshMapMeta(_detailView.Pid);
+            }
+        });
         view.Favorite = ActionButton(false, false, () => { if (_detailView is not null) ToggleFavorite(_detailView.Pid); });
         view.Groups = ActionButton(false, false, () => { if (_detailView is not null) ShowMapGroupsFor(_detailView.Pid); });
         view.OpenFolder = ActionButton(false, false, () => { if (_detailView is not null) OpenFolder(_detailView.Pid); });
@@ -1682,7 +2061,7 @@ public sealed partial class MainForm
         }
         view.Note = MakeDetailLabel(Theme.Small, Theme.Upd);
         view.Note.Visible = false;
-        Add(view.Note, 3);
+        Add(view.Note, 3, 14, 14, 10);
 
         view.Spacer = new Panel { Height = 10, BackColor = Theme.Head, Margin = new Padding(0) };
         Add(view.Spacer, 0);
@@ -1699,20 +2078,20 @@ public sealed partial class MainForm
         bool pidChanged = view.Pid != pid;
         view.Pid = pid;
 
-        string title = string.IsNullOrEmpty(map.Title) ? $"ID {pid}" : map.Title;
+        string title = MapTitleOf(map);
         SetDetailLabel(view.Title, title, Theme.Text, Theme.Heading, width);
 
         // Обложку перерисовываем только если это другая карта или изменилось
         // само изображение (тот же кэшированный Bitmap повторно не назначаем).
-        var image = GetThumbnail(pid, width, 220);
+        var image = GetDisplayImage(pid, width, 220);
         if (!ReferenceEquals(view.Cover.Image, image))
         {
             view.Cover.Image = image;
         }
 
         string state = CoreLib.StatusOf(map, _state.Config.SizeMatchPercent, _state.Config.SizeMatchMinBytes);
-        string modeKey = map.Mode is "ZE" or "ZM" or "MG" ? map.Mode : "OTHER";
-        string modeText = modeKey == "OTHER" ? ModeText("OTHER") : modeKey;
+        string modeKey = CoreLib.IsMode(map.Mode) ? map.Mode : "OTHER";
+        string modeText = ModeText(modeKey);
         if (view.ModeBadge.Text != modeText)
         {
             view.ModeBadge.Text = modeText;
@@ -1733,7 +2112,12 @@ public sealed partial class MainForm
         }
         view.StatusBadge.Location = new Point(view.ModeBadge.PreferredWidth + 8, 1);
         string idText = $"ID {pid}";
-        if (view.IdLabel.Text != idText)
+        bool showId = ShowMapId(map);
+        if (view.IdLabel.Visible != showId)
+        {
+            view.IdLabel.Visible = showId;
+        }
+        if (showId && view.IdLabel.Text != idText)
         {
             view.IdLabel.Text = idText;
         }
@@ -1741,7 +2125,9 @@ public sealed partial class MainForm
         bool busy = _pending.Contains(pid) || _activePid == pid;
         SetOptionalDetailLabel(view.Busy, Tr("downloading"), Theme.Upd, Theme.Chip, width, busy);
 
-        string authorText = $"{Tr("author")}: {(string.IsNullOrEmpty(map.Author) ? "…" : map.Author)}";
+        string authorText = map.InfoBacked
+            ? $"{Tr("game")}: {MapGames.Label(map.Game)}"
+            : $"{Tr("author")}: {(string.IsNullOrEmpty(map.Author) ? "…" : map.Author)}";
         SetDetailLabel(view.Author, authorText, Theme.Sub, Theme.Body, width);
 
         string selectedName = SelectedMapName(pid);
@@ -1770,9 +2156,10 @@ public sealed partial class MainForm
         view.OpenFolder.SetText(Tr("open_folder"));
         SetButtonEnabled(view.OpenFolder, installed);
         view.Workshop.SetText(Tr("workshop"));
+        SetButtonEnabled(view.Workshop, pid.All(char.IsDigit));
         view.Details.SetText(Tr("details"));
         view.Delete.SetText(Tr("delete"));
-        SetButtonEnabled(view.Delete, installed);
+        SetButtonEnabled(view.Delete, installed && !map.Builtin);
 
         UpdateDetailNames(view, map, pid, selectedName, width);
 
@@ -1783,6 +2170,11 @@ public sealed partial class MainForm
         }
         string note = NoteFor(map, state);
         SetOptionalDetailLabel(view.Note, note, Theme.Upd, Theme.Small, width, note.Length > 0);
+        if (note.Length > 0)
+        {
+            // Нижний внутренний отступ: последняя строка предупреждения не должна обрезаться.
+            view.Note.Height = DetailLabelHeight(note, Theme.Small, width) + 8;
+        }
 
         _detailBody.PerformLayout();
         if (pidChanged)

@@ -12,7 +12,7 @@ namespace NiceSlop.UI;
 public sealed class SettingsForm : Form
 {
     // Единые размеры раскладки. Зазор совпадает с зазором между соседними
-    // кнопками в строке (как раньше между «Найти» и «Выбрать…»).
+    // кнопками в строке (как раньше между "Найти" и "Выбрать…").
     private const int SectionWidth = 740;
     private const int PadX = 16;
     private const int PadTop = 12;
@@ -47,7 +47,7 @@ public sealed class SettingsForm : Form
         ForeColor = Theme.Text;
         Font = Theme.Body;
         // Масштабирование только по DPI: режим Font вместе с назначенным шрифтом
-        // 9pt растягивал окно и делал текст крупнее и «толще» задуманного.
+        // 9pt растягивал окно и делал текст крупнее и "толще" задуманного.
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
@@ -217,7 +217,7 @@ public sealed class SettingsForm : Form
         return label;
     }
 
-    /// <summary>Ставит кнопку в строку: высота строки — максимальная из высот кнопок.</summary>
+    /// <summary>Ставит кнопку в строку: высота строки - максимальная из высот кнопок.</summary>
     private static int RowHeight(params Control[] controls)
     {
         int height = ButtonHeight;
@@ -234,7 +234,7 @@ public sealed class SettingsForm : Form
         control.Location = new Point(control.Left, rowTop + Math.Max(0, (rowHeight - control.PreferredSize.Height) / 2));
     }
 
-    /// <summary>Строит все разделы и нижнюю панель с кнопкой «Закрыть».</summary>
+    /// <summary>Строит все разделы и нижнюю панель с кнопкой "Закрыть".</summary>
     private void BuildContent()
     {
         _suppress = true;
@@ -305,15 +305,7 @@ public sealed class SettingsForm : Form
         };
         _pathsList.SelectedIndexChanged += (_, _) =>
         {
-            if (_suppress)
-            {
-                return;
-            }
-            string chosen = _pathsList.SelectedItem;
-            if (chosen.Length > 0 && chosen != _main.Cfg.WorkshopPath)
-            {
-                _main.PathChanged(chosen);
-            }
+            if (!_suppress) RefreshPathButtons();
         };
         pathPanel.Controls.Add(_pathsList);
         y += _pathsList.Height + Gap;
@@ -321,7 +313,7 @@ public sealed class SettingsForm : Form
         var addFolder = new FlatButton(_main.Tr("path_add_btn")) { AutoSize = true };
         addFolder.Click += (_, _) => _main.ChoosePath();
         pathPanel.Controls.Add(addFolder);
-        _removePathButton = new FlatButton(_main.Tr("path_remove_btn")) { AutoSize = true };
+        _removePathButton = new FlatButton(_main.Tr("path_remove_btn"), FlatButtonKind.Normal) { AutoSize = true };
         _removePathButton.Click += (_, _) =>
         {
             int index = _pathsList.SelectedIndex;
@@ -334,13 +326,18 @@ public sealed class SettingsForm : Form
         var autoFind = new FlatButton(_main.Tr("find")) { AutoSize = true };
         autoFind.Click += (_, _) => _main.FindPaths();
         pathPanel.Controls.Add(autoFind);
-        _openRootButton = new FlatButton(_main.Tr("open_root")) { AutoSize = true };
-        _openRootButton.Click += (_, _) => _main.OpenRootFolder();
+        _openRootButton = new FlatButton(_main.Tr("open_root"), FlatButtonKind.Normal) { AutoSize = true };
+        _openRootButton.Click += (_, _) =>
+        {
+            string chosen = _pathsList.SelectedItem;
+            if (chosen.Length > 0) _main.OpenSearchFolder(chosen);
+        };
         pathPanel.Controls.Add(_openRootButton);
 
         int x = PadX;
         int pathRow = RowHeight(addFolder, _removePathButton, autoFind, _openRootButton);
-        foreach (var button in new[] { addFolder, _removePathButton, autoFind, _openRootButton })
+        // Сначала открыть папку, затем автопоиск, затем удалить: между кнопками один и тот же зазор.
+        foreach (var button in new[] { addFolder, _openRootButton, autoFind, _removePathButton })
         {
             button.Location = new Point(x, y + (pathRow - button.PreferredSize.Height) / 2);
             x = button.Right + Gap;
@@ -354,7 +351,7 @@ public sealed class SettingsForm : Form
         y = ContentTop(sourcePanel);
         var sourceLabel = Plain(sourcePanel, _main.Tr("source"), PadX, y + 8);
         // Поле выбора начинается правее подписи с заметным зазором, чтобы
-        // текст «Способ скачивания:» не сливался с самим списком.
+        // текст "Способ скачивания:" не сливался с самим списком.
         _sourceCombo = new DarkComboBox { Width = 320, Height = 30 };
         _sourceCombo.Items.Add(_main.SourceLabel("yandex"));
         _sourceCombo.Items.Add(_main.SourceLabel("web"));
@@ -376,7 +373,7 @@ public sealed class SettingsForm : Form
         y = sourceNote.Bottom + Gap;
 
         // Одна строка поля источника: подпись, описание, поле ввода и кнопка
-        // «Загрузить список» строго внутри ширины секции (раньше кнопка
+        // "Загрузить список" строго внутри ширины секции (раньше кнопка
         // вылезала за правый край фона).
         SearchBox AddSourceField(string title, string descriptionKey, string initial, string sourceCode)
         {
@@ -459,7 +456,7 @@ public sealed class SettingsForm : Form
         var updateAll = new FlatButton(_main.Tr("update_all")) { AutoSize = true, Location = new Point(PadX, y) };
         updateAll.Click += (_, _) => _main.UpdateAll();
         sourcePanel.Controls.Add(updateAll);
-        // Кнопка справки по веб-каталогу стоит справа от «Скачать все…» с тем же зазором.
+        // Кнопка справки по веб-каталогу стоит справа от "Скачать все…" с тем же зазором.
         var webHelp = new FlatButton(_main.Tr("web_help_btn")) { AutoSize = true };
         webHelp.Location = new Point(updateAll.Right + Gap, y + (ButtonHeight - webHelp.PreferredSize.Height) / 2);
         webHelp.Click += (_, _) => _main.ShowWebCatalogHelp();
@@ -555,24 +552,23 @@ public sealed class SettingsForm : Form
             return;
         }
         _suppress = true;
-        var paths = CoreLib.DedupePaths(new[] { _main.Cfg.WorkshopPath }.Concat(_main.KnownPaths))
+        var paths = CoreLib.DedupePaths(_main.SearchPaths)
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .ToList();
-        int index = paths.FindIndex(path => string.Equals(path, _main.Cfg.WorkshopPath, StringComparison.OrdinalIgnoreCase));
-        _pathsList.SetItems(paths, index);
+        _pathsList.SetItems(paths, -1);
         _suppress = false;
-        if (_removePathButton is not null && !_removePathButton.IsDisposed)
-        {
-            _removePathButton.Enabled = index >= 0;
-        }
-        if (_openRootButton is not null && !_openRootButton.IsDisposed)
-        {
-            _openRootButton.Enabled = !string.IsNullOrWhiteSpace(_main.Cfg.WorkshopPath);
-        }
+        RefreshPathButtons();
         if (_host is not null && !_host.IsDisposed)
         {
             _host.RefreshLayout();
         }
+    }
+
+    private void RefreshPathButtons()
+    {
+        int index = _pathsList?.SelectedIndex ?? -1;
+        if (_removePathButton is not null && !_removePathButton.IsDisposed) _removePathButton.Enabled = index >= 0;
+        if (_openRootButton is not null && !_openRootButton.IsDisposed) _openRootButton.Enabled = index >= 0;
     }
 
     /// <summary>Синхронизирует выпадающий список способа скачивания с настройками.</summary>

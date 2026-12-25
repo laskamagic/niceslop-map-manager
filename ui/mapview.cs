@@ -17,6 +17,10 @@ public sealed class MapRow
     public string ModeText { get; init; } = "";
     public string StatusKey { get; init; } = "missing";
     public string StatusText { get; init; } = "";
+    public string GameKey { get; init; } = "";
+    public string GameText { get; init; } = "";
+    public bool ShowId { get; init; } = true;
+    public Image? Preview { get; init; }
     public string MapNameText { get; init; } = "";
     public string SizeText { get; init; } = "";
     public bool Favorite { get; init; }
@@ -29,14 +33,16 @@ public sealed class MapRow
     {
         return Id == other.Id && Title == other.Title && ModeKey == other.ModeKey &&
                ModeText == other.ModeText && StatusKey == other.StatusKey && StatusText == other.StatusText &&
+               GameKey == other.GameKey && GameText == other.GameText && ShowId == other.ShowId &&
+               ReferenceEquals(Preview, other.Preview) &&
                MapNameText == other.MapNameText && SizeText == other.SizeText && Favorite == other.Favorite &&
                HasMapName == other.HasMapName && Installed == other.Installed && Downloading == other.Downloading;
     }
 }
 
 /// <summary>
-/// Виртуальный список карт: рисует только видимые строки (режим «Список»)
-/// или плитки (режим «Карточки»), сам обрабатывает прокрутку, наведение и
+/// Виртуальный список карт: рисует только видимые строки (режим "Список")
+/// или плитки (режим "Карточки"), сам обрабатывает прокрутку, наведение и
 /// нажатия. Список не создаёт по элементу управления на карту, поэтому
 /// остаётся быстрым даже на больших коллекциях.
 /// </summary>
@@ -60,14 +66,14 @@ public sealed class MapView : Control
 
     // Логические размеры перенесены из прежней версии; при другом DPI всё
     // масштабируется одной матрицей, поэтому пропорции сохраняются.
-    private const float RowHeight = 76f;
+    private const float RowHeight = 84f;
     private const float RowGap = 6f;
     private const float SidePad = 8f;
     private const float GridGap = 14f;
     private const float ScrollbarWidth = 14f;
 
     // Размеры подобраны по прежнему интерфейсу, но чуть крупнее ради читаемости;
-    // текст рисуется через TextRenderer (ClearType), поэтому он не «мылит».
+    // текст рисуется через TextRenderer (ClearType), поэтому он не "мылит".
     private static readonly Font FontTitle = new("Segoe UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel);
     private static readonly Font FontChip = new("Segoe UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
     private static readonly Font FontMono = new("Consolas", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -287,7 +293,8 @@ public sealed class MapView : Control
         float width = ContentWidth;
         if (ViewMode == MapViewMode.List)
         {
-            return (false, 1, Math.Max(260f, width - SidePad * 2f - 6f), 0f, RowHeight, RowHeight + RowGap);
+            // Карточка тянется до полосы прокрутки: остаётся только небольшой зазор 4 px.
+            return (false, 1, Math.Max(260f, width - SidePad - 1f), 0f, RowHeight, RowHeight + RowGap);
         }
 
         int cols = width >= 1160f ? 4 : (width >= 850f ? 3 : 2);
@@ -334,7 +341,7 @@ public sealed class MapView : Control
         g.Clear(Theme.Bg);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        // Чёткий ClearType без «зернистости» и утолщения букв.
+        // Чёткий ClearType без "зернистости" и утолщения букв.
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         float scale = DpiScale;
         g.ScaleTransform(scale, scale);
@@ -468,6 +475,22 @@ public sealed class MapView : Control
             }
             _hits.Add(new HitRegion(starRect, HitKind.Star, row.Id));
 
+            // Миниатюра текущего медиа карты: обложка, кадр или радар.
+            var thumbRect = new RectangleF(x + 48f, y + 10f, 88f, RowHeight - 20f);
+            Image? preview = row.Preview ?? ThumbnailProvider?.Invoke(row.Id, 88, (int)thumbRect.Height);
+            if (preview is not null)
+            {
+                var oldMode = g.InterpolationMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(preview, thumbRect);
+                g.InterpolationMode = oldMode;
+                g.DrawRectangle(linePen, thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height);
+            }
+            else
+            {
+                DrawThumbnailPlaceholder(g, thumbRect);
+            }
+
             // Метка состояния справа сверху.
             var stateColor = Theme.StatusColor(row.StatusKey);
             float statusW = MeasureWidth(g, row.StatusText, FontChip) + 16f;
@@ -479,7 +502,7 @@ public sealed class MapView : Control
             DrawText(g, row.StatusText, FontChip, inkBrush, statusX, y + 10f, statusW, 20f, StringAlignment.Center);
 
             // Название и метка режима.
-            float contentX = x + 52f;
+            float contentX = x + 148f;
             float contentRight = statusX - 8f;
             string modeText = string.IsNullOrEmpty(row.ModeText) ? row.ModeKey : row.ModeText;
             float chipW = MeasureWidth(g, modeText, FontChip) + 14f;
@@ -490,21 +513,29 @@ public sealed class MapView : Control
             DrawText(g, modeText, FontChip, inkBrush, contentX, y + 11f, chipW, 19f, StringAlignment.Center);
             float titleX = contentX + chipW + 8f;
             float titleW = Math.Max(40f, contentRight - titleX);
-            DrawText(g, string.IsNullOrEmpty(row.Title) ? $"ID {row.Id}" : row.Title,
+            DrawText(g, !string.IsNullOrEmpty(row.Title) ? row.Title : (row.ShowId ? $"ID {row.Id}" : row.MapNameText),
                 FontTitle, textBrush, titleX, y + 9f, titleW, 23f, StringAlignment.Near, trim: true);
 
-            // Вторая строка: внутреннее имя карты и размер.
+            // Вторая строка под режимом: игра цветом, затем внутреннее имя карты и размер.
+            float mapStart = contentX;
+            if (!string.IsNullOrEmpty(row.GameText))
+            {
+                float gameWidth = MeasureWidth(g, row.GameText, FontChip);
+                using var gameBrush = new SolidBrush(Theme.GameColor(row.GameKey));
+                DrawText(g, row.GameText, FontChip, gameBrush, contentX, y + 42f, gameWidth + 2f, 20f, StringAlignment.Near);
+                mapStart = contentX + gameWidth + 9f;
+            }
             float sizeW = string.IsNullOrEmpty(row.SizeText) ? 0f : MeasureWidth(g, row.SizeText, FontSmall);
             float weightRight = right - 12f;
-            float mapWidth = Math.Max(40f, weightRight - sizeW - 10f - contentX);
+            float mapWidth = Math.Max(40f, weightRight - sizeW - 10f - mapStart);
             using (var mapBrush = new SolidBrush(row.HasMapName ? Theme.Accent : Theme.Sub))
             {
-                DrawText(g, row.MapNameText, FontMono, mapBrush, contentX, y + 37f, mapWidth, 20f,
+                DrawText(g, row.MapNameText, FontMono, mapBrush, mapStart, y + 42f, mapWidth, 20f,
                     StringAlignment.Near, trim: true);
             }
             if (!string.IsNullOrEmpty(row.SizeText))
             {
-                DrawText(g, row.SizeText, FontSmall, subBrush, weightRight - sizeW, y + 37f, sizeW, 20f,
+                DrawText(g, row.SizeText, FontSmall, subBrush, weightRight - sizeW, y + 42f, sizeW, 20f,
                     StringAlignment.Far);
             }
         }
@@ -583,7 +614,18 @@ public sealed class MapView : Control
                 }
                 DrawText(g, modeText, FontChip, inkBrush, right - 9f - chipW, y + 9f, chipW, 20f, StringAlignment.Center);
 
-                // Кнопка «Подробнее» в правом нижнем углу плитки.
+                // Игра в плитке: цветная метка в правом нижнем углу обложки.
+                if (!string.IsNullOrEmpty(row.GameText))
+                {
+                    float gameW = MeasureWidth(g, row.GameText, FontChip) + 14f;
+                    float gameX = right - 9f - gameW;
+                    float gameY = imageBottom - 9f - 20f;
+                    using var gameBrush = new SolidBrush(Theme.GameColor(row.GameKey));
+                    g.FillRectangle(gameBrush, gameX, gameY, gameW, 20f);
+                    DrawText(g, row.GameText, FontChip, inkBrush, gameX, gameY, gameW, 20f, StringAlignment.Center);
+                }
+
+                // Кнопка "Подробнее" в правом нижнем углу плитки.
                 const float actionW = 84f;
                 const float actionH = 28f;
                 float actionX = right - 9f - actionW;
@@ -601,7 +643,7 @@ public sealed class MapView : Control
                 float textRight = actionX - 8f;
                 using (var titleBrush = new SolidBrush(Theme.Text))
                 {
-                    DrawText(g, string.IsNullOrEmpty(row.Title) ? $"ID {row.Id}" : row.Title,
+                    DrawText(g, !string.IsNullOrEmpty(row.Title) ? row.Title : (row.ShowId ? $"ID {row.Id}" : row.MapNameText),
                         FontTileTitle, titleBrush, x + 11f, imageBottom + 9f, Math.Max(20f, textRight - (x + 11f)), 22f,
                         StringAlignment.Near, trim: true);
                 }
@@ -611,7 +653,7 @@ public sealed class MapView : Control
                         Math.Max(20f, textRight - (x + 11f)), 20f, StringAlignment.Near, trim: true);
                 }
 
-                // Подсветка плитки: выбранная — акцентная рамка, под указателем — ярче.
+                // Подсветка плитки: выбранная - акцентная рамка, под указателем - ярче.
                 if (selected)
                 {
                     g.DrawRectangle(selectedTilePen, x + 1f, y + 1f, m.TileW - 2f, m.TileH - 2f);
@@ -622,11 +664,30 @@ public sealed class MapView : Control
                 }
 
                 // Сначала плитка, затем кнопка: при проверке с конца списка
-                // кнопка «Подробнее» получает приоритет над всей плиткой.
+                // кнопка "Подробнее" получает приоритет над всей плиткой.
                 _hits.Add(new HitRegion(new RectangleF(x, y, m.TileW, m.TileH), HitKind.Tile, row.Id));
                 _hits.Add(new HitRegion(actionRect, HitKind.Details, row.Id));
             }
         }
+    }
+
+    /// <summary>Рисует заглушку обложки, если превью ещё не загружено.</summary>
+    private void DrawThumbnailPlaceholder(Graphics g, RectangleF rect)
+    {
+        using var background = new SolidBrush(Theme.Field);
+        g.FillRectangle(background, rect);
+        using var line = new Pen(Theme.Line, 1f);
+        g.DrawRectangle(line, rect.X, rect.Y, rect.Width - 1f, rect.Height - 1f);
+        // Небольшой нейтральный знак изображения, пока обложка или кадр ещё не загружены.
+        using var icon = new Pen(Theme.Miss, 1.4f);
+        float cx = rect.X + rect.Width / 2f;
+        float cy = rect.Y + rect.Height / 2f;
+        g.DrawRectangle(icon, cx - 12f, cy - 9f, 24f, 18f);
+        g.DrawLines(icon, new[]
+        {
+            new PointF(cx - 9f, cy + 5f), new PointF(cx - 2f, cy - 2f),
+            new PointF(cx + 3f, cy + 3f), new PointF(cx + 7f, cy - 1f), new PointF(cx + 10f, cy + 5f),
+        });
     }
 
     /// <summary>Рисует заглушку обложки, если превью ещё не загружено.</summary>

@@ -28,7 +28,7 @@ public static class DownloadStatus
 /// <summary>
 /// Запись очереди загрузок. Создаётся через DownloadQueue.Add; воркер меняет статус и прогресс
 /// методами очереди, а для отмены использует CancelSource.Token (аналог cancel_event в старом коде).
-/// Время — unix-секунды с долями (double), как time.time() в Python.
+/// Время - unix-секунды с долями (double), как time.time() в Python.
 /// </summary>
 public sealed class DownloadEntry
 {
@@ -106,7 +106,7 @@ public sealed class DownloadCounts
 /// waiting -> downloading -> done | error | cancelled; waiting -> cancelled.
 /// Отмена устроена по-разному для состояний: ожидающую запись отменяем сразу, активной
 /// выставляем CancelRequested и сигналим CancelSource (воркер сам вызовет MarkCancelled),
-/// а терминальную — просто удаляем из списка.
+/// а терминальную - просто удаляем из списка.
 /// </summary>
 public sealed class DownloadQueue
 {
@@ -161,7 +161,7 @@ public sealed class DownloadQueue
         return false;
     }
 
-    /// <summary>Снимок списка живых записей, старые первыми. Объекты записей — те же, что в очереди.</summary>
+    /// <summary>Снимок списка живых записей, старые первыми. Объекты записей - те же, что в очереди.</summary>
     public List<DownloadEntry> Entries()
     {
         lock (_lock)
@@ -400,8 +400,8 @@ public sealed class DownloadQueue
     }
 
     /// <summary>
-    /// Отменяет или удаляет одну запись. Возвращает: "" — записи нет; "removed" — терминальная
-    /// запись удалена; "cancelled" — ожидающая сразу стала cancelled; "requested" — активной
+    /// Отменяет или удаляет одну запись. Возвращает: "" - записи нет; "removed" - терминальная
+    /// запись удалена; "cancelled" - ожидающая сразу стала cancelled; "requested" - активной
     /// выставлен запрос отмены (статус изменит воркер через MarkCancelled/MarkDone/MarkError).
     /// </summary>
     public string Cancel(int qid)
@@ -473,7 +473,7 @@ public sealed class DownloadQueue
         }
         catch (ObjectDisposedException)
         {
-            // Источник уже освобождён — запрос всё равно зафиксирован флагом CancelRequested.
+            // Источник уже освобождён - запрос всё равно зафиксирован флагом CancelRequested.
         }
         catch (AggregateException)
         {

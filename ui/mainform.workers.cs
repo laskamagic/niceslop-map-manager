@@ -38,12 +38,24 @@ public sealed partial class MainForm
         {
             Log(Tr("log_language_file_error", ("message", message)));
         }
+        // Ошибки чтения профиля и миграции не скрываются: каждая строка попадает в журнал.
+        foreach (var issue in _state.LoadIssues)
+        {
+            LogWarn(Tr("storage_issue", ("text", issue)));
+        }
+        if (_state.LoadIssues.Count > 0)
+        {
+            // Ошибка профиля видна сразу в статусе, а не только в журнале.
+            SetStatus(Tr("storage_issue", ("text", _state.LoadIssues[0])));
+        }
         Log(Tr("log_languages_loaded", ("names", string.Join(", ", LanguageNames()))));
         Log($"{AppInfo.AppName} {AppInfo.Version} | {_paths.Base}");
         Log(Tr("cfg_saved"));
         Log(_state.Config.FetchAuthorsFromPages ? "authors: ON" : Tr("authors_off"));
 
         FindPaths(quiet: true);
+        // Локальные карты CSS / CS:GO / CS2 и личной папки не зависят от выбранной 730.
+        ScanGameMaps();
         if (!string.IsNullOrWhiteSpace(_state.Config.WorkshopPath) &&
             Directory.Exists(_state.Config.WorkshopPath))
         {
@@ -109,36 +121,44 @@ public sealed partial class MainForm
         {
             return;
         }
-        string current = _state.Config.WorkshopPath.Trim();
-        // Сохраняем и папки, добавленные пользователем вручную: автопоиск
-        // только дополняет список найденными папками Steam.
-        var paths = CoreLib.DedupePaths(new[] { current }.Concat(values ?? new List<string>()).Concat(_detectedPaths));
+        // Автопоиск возвращает steamapps; добавленные пользователем папки лежат в SearchPaths.
+        var paths = CoreLib.DedupePaths(values ?? new List<string>());
         _detectedPaths = paths;
         _settingsForm?.RefreshPaths();
-        if (current.Length > 0)
+        if (_state.Config.WorkshopPath.Length == 0)
         {
-            return;
+            string? target = null;
+            foreach (var root in paths)
+            {
+                var candidate = PathStandard.NormalizeExisting(Path.Combine(root, "workshop", "content", "730"));
+                if (Directory.Exists(candidate))
+                {
+                    target = candidate;
+                    break;
+                }
+            }
+            if (target is not null)
+            {
+                _state.Config.WorkshopPath = PathStandard.NormalizeExisting(target);
+                PathChanged(_state.Config.WorkshopPath);
+            }
         }
-        if (paths.Count > 0)
-        {
-            _state.Config.WorkshopPath = paths[0];
-            PathChanged(paths[0]);
-        }
-        else
+        else if (paths.Count == 0 && _state.Config.WorkshopPath.Length == 0)
         {
             SetStatus(Tr("no_path"));
         }
+        ScanGameMaps();
     }
 
-    /// <summary>Открывает диалог выбора папки 730 и применяет выбранный путь.</summary>
+    /// <summary>Добавляет выбранную пользователем папку в рекурсивный поиск карт.</summary>
     internal void ChoosePath()
     {
         using var dialog = new FolderBrowserDialog
         {
-            Description = "steamapps/workshop/content/730",
+            Description = Tr("search_folder_dialog"),
             UseDescriptionForTitle = true,
             ShowNewFolderButton = false,
-            SelectedPath = Directory.Exists(_state.Config.WorkshopPath) ? _state.Config.WorkshopPath : "",
+            SelectedPath = _state.Config.SearchPaths.FirstOrDefault(Directory.Exists) ?? "",
         };
         if (dialog.ShowDialog(this) != DialogResult.OK)
         {
@@ -149,38 +169,81 @@ public sealed partial class MainForm
         {
             return;
         }
-        _detectedPaths = CoreLib.DedupePaths(new[] { chosen }.Concat(_detectedPaths));
+        chosen = PathStandard.NormalizeExisting(chosen);
+        if (!_state.Config.SearchPaths.Contains(chosen, StringComparer.OrdinalIgnoreCase))
+        {
+            _state.Config.SearchPaths.Add(chosen);
+        }
+        MarkConfigDirty();
+        TouchCache();
+        Log(Tr("log_search_path_add", ("path", chosen)));
         _settingsForm?.RefreshPaths();
-        PathChanged(chosen);
+        ScanGameMaps();
+    }
+
+    /// <summary>Выбирает личную папку с BSP/VPK-картами для дополнительного локального поиска.</summary>
+    internal void ChooseCustomMapFolder()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = Tr("custom_folder_dialog"),
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = false,
+            SelectedPath = Directory.Exists(_state.Config.CustomMapFolder) ? _state.Config.CustomMapFolder : "",
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+        string chosen = dialog.SelectedPath.Trim();
+        if (chosen.Length == 0)
+        {
+            return;
+        }
+        chosen = PathStandard.NormalizeExisting(chosen);
+        _state.Config.CustomMapFolder = chosen;
+        if (!_state.Config.SearchPaths.Contains(chosen, StringComparer.OrdinalIgnoreCase)) _state.Config.SearchPaths.Add(chosen);
+        MarkConfigDirty();
+        TouchCache();
+        Log(Tr("log_custom_folder", ("path", chosen)));
+        _settingsForm?.RefreshPaths();
+        ScanGameMaps();
+    }
+
+    /// <summary>Отключает личную папку карт; уже установленные игры продолжают сканироваться.</summary>
+    internal void ClearCustomMapFolder()
+    {
+        if (_state.Config.CustomMapFolder.Length == 0)
+        {
+            return;
+        }
+        string old = PathStandard.NormalizeExisting(_state.Config.CustomMapFolder);
+        _state.Config.SearchPaths.RemoveAll(path => string.Equals(PathStandard.Key(path), PathStandard.Key(old), StringComparison.Ordinal));
+        _state.Config.CustomMapFolder = "";
+        MarkConfigDirty();
+        TouchCache();
+        Log(Tr("log_custom_folder", ("path", "-")));
+        _settingsForm?.RefreshPaths();
+        ScanGameMaps();
     }
 
     /// <summary>
-    /// Убирает папку из списка путей 730. Если удалена активная папка,
-    /// активной становится первая оставшаяся, а при пустом списке путь очищается.
+    /// Убирает папку из личных и автоматически найденных корней поиска.
     /// </summary>
     internal void RemoveKnownPath(string path)
     {
-        path = (path ?? "").Trim();
+        path = PathStandard.NormalizeExisting(path);
         if (path.Length == 0)
         {
             return;
         }
-        bool wasActive = string.Equals(path, _state.Config.WorkshopPath, StringComparison.OrdinalIgnoreCase);
-        _detectedPaths.RemoveAll(item => string.Equals(item, path, StringComparison.OrdinalIgnoreCase));
-        if (!wasActive)
-        {
-            _settingsForm?.RefreshPaths();
-            return;
-        }
-        string next = _detectedPaths.FirstOrDefault(candidate =>
-            !string.IsNullOrWhiteSpace(candidate) &&
-            !string.Equals(candidate, path, StringComparison.OrdinalIgnoreCase)) ?? "";
+        _state.Config.SearchPaths.RemoveAll(item => string.Equals(PathStandard.Key(item), PathStandard.Key(path), StringComparison.Ordinal));
+        _detectedPaths.RemoveAll(item => string.Equals(PathStandard.Key(item), PathStandard.Key(path), StringComparison.Ordinal));
+        MarkConfigDirty();
+        TouchCache();
+        Log(Tr("log_search_path_remove", ("path", path)));
         _settingsForm?.RefreshPaths();
-        PathChanged(next);
-        if (_settingsForm is not null && !_settingsForm.IsDisposed)
-        {
-            _settingsForm.RefreshPaths();
-        }
+        ScanGameMaps();
     }
 
     /// <summary>Применяет новый путь к папке карт: сбрасывает локальный кэш и сканирует.</summary>
@@ -212,6 +275,10 @@ public sealed partial class MainForm
         _state.LocalCache.Clear();
         foreach (var map in _state.Maps.Values)
         {
+            if (map.InfoBacked)
+            {
+                continue;
+            }
             CoreLib.ClearLocalState(map);
             CoreLib.RecomputeMode(map);
             BumpRevision(map.Id);
@@ -257,6 +324,222 @@ public sealed partial class MainForm
 
     // ============================== локальное сканирование ===================
 
+    /// <summary>Запускает фоновый поиск карт в установленных CSS, CS:GO, CS2 и личной папке.</summary>
+    internal void ScanGameMaps()
+    {
+        int generation = ++_gameScanGen;
+        // Личные корни - только выбранные пользователем; автонайденные steamapps теперь
+        // обрабатываются строго по известным установкам и не тянут в список чужие игры.
+        var roots = CoreLib.DedupePaths(_state.Config.SearchPaths ?? new List<string>());
+        string baseDir = _paths.Base;
+        _gameScanCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _gameScanCts = cts;
+        _gameScanning = true;
+        UpdateScanCancelUi();
+        // Кэш VPK передаётся снимком: фоновый поток не меняет словарь состояния напрямую.
+        var priorProbes = new Dictionary<string, VpkProbeCache>(_state.VpkProbes, StringComparer.OrdinalIgnoreCase);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var folders = GameMapLibrary.DiscoverInstalls();
+                var options = new GameScanOptions
+                {
+                    KnownInstalls = folders,
+                    MetaBase = baseDir,
+                    ExtraRoots = roots,
+                    Cancellation = cts.Token,
+                    VpkCache = priorProbes,
+                    Log = text => PostLog(text, LogLevel.Info),
+                    Progress = progress => PostToUi(() =>
+                    {
+                        if (generation != _gameScanGen || _closing)
+                        {
+                            return;
+                        }
+                        string leaf = progress.Root.TrimEnd(Path.DirectorySeparatorChar);
+                        leaf = Path.GetFileName(leaf);
+                        if (leaf.Length == 0)
+                        {
+                            leaf = progress.Root;
+                        }
+                        SetStatus(Tr("game_scan_progress", ("files", progress.FilesChecked), ("maps", progress.MapsFound),
+                            ("root", leaf)));
+                    }),
+                };
+                var result = GameMapLibrary.ScanDetailed(options);
+                PostToUi(() => ApplyGameScanResult(generation, result, folders));
+            }
+            catch (Exception error)
+            {
+                PostLog($"game maps scan: {error.Message}", LogLevel.Warn);
+                PostToUi(() =>
+                {
+                    if (generation == _gameScanGen)
+                    {
+                        _gameScanning = false;
+                        UpdateScanCancelUi();
+                    }
+                });
+            }
+        });
+    }
+
+    // Применяет результат подробного сканирования: отмена сохраняет прежний список и кэш VPK.
+    private void ApplyGameScanResult(int generation, GameScanResult result, List<GameMapFolder> folders)
+    {
+        if (_closing || IsDisposed || generation != _gameScanGen)
+        {
+            return;
+        }
+        _gameScanning = false;
+        UpdateScanCancelUi();
+        // Даже отменённый проход успел обновить кэш уже проверенных VPK.
+        _state.VpkProbes = result.VpkProbes;
+        if (result.Cancelled)
+        {
+            string cancelled = Tr("game_scan_cancelled");
+            Log(cancelled);
+            SetStatus(cancelled);
+            TouchCache();
+            return;
+        }
+        ApplyGameMaps(generation, result.Maps, folders, result);
+    }
+
+    /// <summary>Отменяет идущий поиск карт (Workshop и личных папок); уже найденное остаётся.</summary>
+    internal void CancelScans()
+    {
+        bool signalled = false;
+        if (_scanCts is { IsCancellationRequested: false })
+        {
+            try
+            {
+                _scanCts.Cancel();
+                signalled = true;
+            }
+            catch (ObjectDisposedException)
+            {
+                // Источник отмены уже освобождён.
+            }
+        }
+        if (_gameScanCts is { IsCancellationRequested: false })
+        {
+            try
+            {
+                _gameScanCts.Cancel();
+                signalled = true;
+            }
+            catch (ObjectDisposedException)
+            {
+                // Источник отмены уже освобождён.
+            }
+        }
+        if (signalled)
+        {
+            string message = Tr("scan_cancelled");
+            Log(message);
+            SetStatus(message);
+        }
+    }
+
+    // Кнопка отмены поиска видна только пока идёт хотя бы один проход сканирования.
+    private void UpdateScanCancelUi()
+    {
+        if (_closing || IsDisposed || _scanCancelHost is null || _scanCancelHost.IsDisposed)
+        {
+            return;
+        }
+        bool active = _scanRunning || _gameScanning;
+        if (_scanCancelHost.Visible != active)
+        {
+            _scanCancelHost.Visible = active;
+        }
+        if (_scanCancelButton.Enabled != active)
+        {
+            _scanCancelButton.Enabled = active;
+        }
+    }
+
+    /// <summary>Объединяет найденные BSP/VPK с библиотекой, сохраняя избранное из niceslop_info_&lt;id&gt;.</summary>
+    private void ApplyGameMaps(int generation, List<MapInfo> found, List<GameMapFolder> folders, GameScanResult? result = null)
+    {
+        if (_closing || IsDisposed || generation != _gameScanGen)
+        {
+            return;
+        }
+        _gameFolders = folders ?? new List<GameMapFolder>();
+        var next = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var scanned in found)
+        {
+            scanned.InfoBacked = true;
+            if (_state.Maps.TryGetValue(scanned.Id, out var old) && (old.InfoBacked || !scanned.Id.All(char.IsDigit)))
+            {
+                // Сохраняем ещё не записанное на диск избранное, выставленное в этом сеансе.
+                scanned.Favorite = old.Favorite || scanned.Favorite;
+                if (string.IsNullOrWhiteSpace(scanned.Author) && !string.IsNullOrWhiteSpace(old.Author))
+                {
+                    scanned.Author = old.Author;
+                }
+                if (!string.IsNullOrWhiteSpace(old.Title) && !old.Title.StartsWith("ID ", StringComparison.Ordinal))
+                {
+                    scanned.Title = old.Title;
+                }
+                if (old.Coauthors.Count > 0 && scanned.Coauthors.Count == 0)
+                {
+                    scanned.Coauthors = old.Coauthors.ToList();
+                }
+                if (!string.IsNullOrWhiteSpace(old.Tags)) scanned.Tags = old.Tags;
+                if (!string.IsNullOrWhiteSpace(old.PreviewUrl)) scanned.PreviewUrl = old.PreviewUrl;
+                if (old.Cloud is not null) scanned.Cloud = old.Cloud;
+                if (old.WsUpdated is not null) scanned.WsUpdated = old.WsUpdated;
+                if (old.WsCreated is not null) scanned.WsCreated = old.WsCreated;
+                if (old.WsSize > 0) scanned.WsSize = old.WsSize;
+                if (!string.IsNullOrWhiteSpace(old.Creator)) scanned.Creator = old.Creator;
+                if (old.FetchedAt > 0) scanned.FetchedAt = old.FetchedAt;
+                if (!string.IsNullOrWhiteSpace(old.DownloadSource)) scanned.DownloadSource = old.DownloadSource;
+                if (!string.IsNullOrWhiteSpace(old.Author) && string.IsNullOrWhiteSpace(scanned.Author)) scanned.Author = old.Author;
+                CoreLib.RecomputeMode(scanned);
+            }
+            _state.Maps[scanned.Id] = scanned;
+            next.Add(scanned.Id);
+            BumpRevision(scanned.Id);
+        }
+        foreach (var id in _infoBackedIds.ToList())
+        {
+            if (!next.Contains(id))
+            {
+                _state.Maps.Remove(id);
+                BumpRevision(id);
+            }
+        }
+        _infoBackedIds.Clear();
+        foreach (var id in next)
+        {
+            _infoBackedIds.Add(id);
+        }
+        int issueCount = result?.Issues.Count ?? 0;
+        if (result is not null)
+        {
+            foreach (var issue in result.Issues)
+            {
+                LogWarn(issue.Message);
+            }
+        }
+        string message = issueCount > 0
+            ? Tr("game_scan_issues", ("n", next.Count), ("errors", issueCount)) + " · " + result!.Issues[0].Message
+            : Tr("log_game_maps_found", ("n", next.Count));
+        if (issueCount == 0 && _state.LoadIssues.Count > 0)
+        {
+            message = Tr("storage_issue", ("text", _state.LoadIssues[0])) + " · " + message;
+        }
+        Log(message);
+        SetStatus(message);
+        TouchCache();
+        RequestFrame();
+    }
+
     /// <summary>Запускает сканирование всех папок карт или одной папки после установки.</summary>
     internal Task ScanLocalAsync(bool force = false, string? pid = null)
     {
@@ -285,7 +568,7 @@ public sealed partial class MainForm
                 {
                     var acf = CoreLib.LoadAcf(normalized);
                     long? acfTs = acf.TryGetValue(pid, out var stamp) ? stamp : null;
-                    var record = CoreLib.InspectFolder(Path.Combine(root, pid), pid, acfTs, prior, force);
+                    var record = CoreLib.InspectFolder(Path.Combine(root, pid), pid, acfTs, prior, force, _paths.Base);
                     if (record is not null)
                     {
                         PostToUi(() => ApplyScanBatch(null, normalized, new List<LocalRecord> { record }, 0));
@@ -304,6 +587,8 @@ public sealed partial class MainForm
         _scanCts?.Cancel();
         var cts = new CancellationTokenSource();
         _scanCts = cts;
+        _scanRunning = true;
+        UpdateScanCancelUi();
         _scanTotal = 0;
         _scanDone = 0;
         var priorAll = new Dictionary<string, LocalRecord>(_state.LocalCache, StringComparer.Ordinal);
@@ -350,13 +635,28 @@ public sealed partial class MainForm
             {
                 if (cancel.IsCancellationRequested)
                 {
+                    PostToUi(() => FinishScanCancelled(generation));
                     return;
                 }
                 long? acfTs = acf.TryGetValue(pid, out var stamp) ? stamp : null;
-                var record = CoreLib.InspectFolder(folder, pid, acfTs,
-                    prior.GetValueOrDefault(pid), force);
+                LocalRecord? record;
+                try
+                {
+                    record = CoreLib.InspectFolder(folder, pid, acfTs,
+                        prior.GetValueOrDefault(pid), force, _paths.Base);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                                                  System.Security.SecurityException or InvalidDataException or ArgumentException)
+                {
+                    // Ошибка одной папки не обрывает весь проход и не скрывается от пользователя.
+                    string reason = error.Message;
+                    PostLog($"local scan {pid}: {reason}", LogLevel.Error);
+                    PostToUi(() => MarkLocalScanFailure(generation, root, pid, reason));
+                    continue;
+                }
                 if (record is null)
                 {
+                    PostToUi(() => MarkLocalScanFailure(generation, root, pid, "папка карты стала недоступна"));
                     continue;
                 }
                 found.Add(pid);
@@ -395,11 +695,49 @@ public sealed partial class MainForm
             {
                 if (generation == _scanGen && !_closing)
                 {
+                    _scanRunning = false;
+                    UpdateScanCancelUi();
                     LogError($"local scan: {error.Message}");
                     SetStatus($"{Tr("empty")}: {error.Message}");
                 }
             });
         }
+    }
+
+    // Отмена полного прохода Workshop: уже найденные карты остаются, статус сообщает об отмене.
+    private void FinishScanCancelled(int generation)
+    {
+        if (_closing || IsDisposed || generation != _scanGen)
+        {
+            return;
+        }
+        _scanRunning = false;
+        UpdateScanCancelUi();
+        string message = Tr("scan_cancelled");
+        Log(message);
+        SetStatus(message);
+    }
+
+    // Ошибка чтения одной папки Workshop: причина остаётся в карточке карты и в журнале.
+    private void MarkLocalScanFailure(int generation, string root, string pid, string reason)
+    {
+        if (_closing || IsDisposed || generation != _scanGen || Storage.NormalizeRoot(root) != _localRoot)
+        {
+            return;
+        }
+        if (!_state.Maps.TryGetValue(pid, out var map))
+        {
+            map = CoreLib.NewMap(pid);
+            _state.Maps[pid] = map;
+            map.RawId = pid;
+            map.Game = MapGames.Cs2;
+            map.LocalKind = "workshop";
+            string displayRoot = PathStandard.NormalizeExisting(_state.Config.WorkshopPath);
+            map.LocalPath = PathStandard.Normalize(Path.Combine(displayRoot, pid));
+        }
+        map.Problem = "Ошибка чтения карты: " + reason;
+        BumpRevision(pid);
+        RequestFrame();
     }
 
     /// <summary>Применяет пакет результатов сканирования к модели и интерфейсу.</summary>
@@ -427,7 +765,16 @@ public sealed partial class MainForm
                 map = CoreLib.NewMap(pid);
                 _state.Maps[pid] = map;
             }
+            map.RawId = pid;
+            map.Game = MapGames.Cs2;
+            map.LocalKind = "workshop";
+            string displayRoot = PathStandard.NormalizeExisting(_state.Config.WorkshopPath);
+            map.LocalPath = PathStandard.Normalize(Path.Combine(displayRoot.Length > 0 ? displayRoot : PathStandard.NormalizeExisting(root), pid));
             CoreLib.ApplyLocalRecord(map, record);
+            if (record.ScanErrors.Count == 0 && map.Problem.StartsWith("Ошибка чтения карты:", StringComparison.Ordinal))
+            {
+                map.Problem = "";
+            }
             BumpRevision(pid);
             if (!record.Reused)
             {
@@ -435,6 +782,10 @@ public sealed partial class MainForm
                 foreach (var note in record.VpkSkipped)
                 {
                     Log(Tr("log_map_skipped", ("name", title), ("reason", note)));
+                }
+                foreach (var scanError in record.ScanErrors.Distinct(StringComparer.Ordinal))
+                {
+                    LogWarn(Tr("log_map_skipped", ("name", title), ("reason", scanError)));
                 }
                 var names = NormalMapNames(map);
                 if (names.Count > 1 || (names.Count > 0 && record.VpkSkipped.Count > 0))
@@ -481,6 +832,8 @@ public sealed partial class MainForm
         }
         _scanTotal = 0;
         _scanDone = 0;
+        _scanRunning = false;
+        UpdateScanCancelUi();
         string message = Tr("scan_done", ("n", found.Count), ("reused", reused), ("ms", elapsed));
         SetStatus(message);
         Log(message);
@@ -1098,7 +1451,7 @@ public sealed partial class MainForm
         }
         string preferred = NormalizeSource(_state.Config.SourceMode);
         // Сначала подключаем остальные источники, затем выбранный в настройках,
-        // затем текущий cloud.json — при совпадении ID приоритет у текущего.
+        // затем текущий cloud.json - при совпадении ID приоритет у текущего.
         foreach (var (code, catalog) in _state.SourceCatalogs.OrderBy(pair => pair.Key == preferred ? 1 : 0))
         {
             foreach (var (pid, entry) in catalog)
@@ -1130,6 +1483,14 @@ public sealed partial class MainForm
         {
             map.Cloud = entry;
         }
+        if (!string.IsNullOrWhiteSpace(entry.Game))
+        {
+            map.Game = entry.Game!;
+        }
+        else if (string.IsNullOrWhiteSpace(map.Game) && pid.All(char.IsDigit))
+        {
+            map.Game = MapGames.Cs2;
+        }
         bool placeholderTitle = string.IsNullOrWhiteSpace(map.Title) || map.Title == $"ID {pid}";
         if (placeholderTitle && !string.IsNullOrWhiteSpace(entry.Title))
         {
@@ -1146,6 +1507,10 @@ public sealed partial class MainForm
         if (string.IsNullOrWhiteSpace(map.Author) && !string.IsNullOrWhiteSpace(entry.Author))
         {
             map.Author = entry.Author!;
+        }
+        if (!string.IsNullOrWhiteSpace(entry.Coauthors?.FirstOrDefault()) && map.Coauthors.Count == 0)
+        {
+            map.Coauthors = entry.Coauthors.Where(name => !string.IsNullOrWhiteSpace(name)).ToList();
         }
         if (string.IsNullOrWhiteSpace(map.Tags) && !string.IsNullOrWhiteSpace(entry.Tags))
         {
@@ -1179,7 +1544,7 @@ public sealed partial class MainForm
         {
             map.Coauthors = entry.Coauthors.Select(name => name.ToString()).Where(name => name.Length > 0).ToList();
         }
-        if (map.Mode == "OTHER" && entry.Mode is "ZE" or "ZM" or "MG")
+        if (map.Mode == "OTHER" && CoreLib.IsMode(entry.Mode) && entry.Mode != "OTHER")
         {
             map.Mode = entry.Mode!;
         }
@@ -1247,7 +1612,7 @@ public sealed partial class MainForm
             {
                 map.Coauthors = entry.Coauthors.Select(name => name.ToString()).ToList();
             }
-            if (entry.Mode is "ZE" or "ZM" or "MG" or "OTHER")
+            if (CoreLib.IsMode(entry.Mode))
             {
                 map.Mode = entry.Mode!;
             }
@@ -1345,6 +1710,7 @@ public sealed partial class MainForm
         _cfgDirty = false;
         _cacheDirty = false;
         var snapshot = _state.ToSnapshot();
+        var saveErrors = new List<string>();
         try
         {
             await Task.Run(async () =>
@@ -1352,7 +1718,7 @@ public sealed partial class MainForm
                 await _saveGate.WaitAsync();
                 try
                 {
-                    Storage.SaveSnapshot(_paths, snapshot);
+                    Storage.SaveSnapshot(_paths, snapshot, true, saveErrors);
                 }
                 finally
                 {
@@ -1367,6 +1733,16 @@ public sealed partial class MainForm
         finally
         {
             _saving = false;
+            if (saveErrors.Count > 0 && !_closing && !IsDisposed)
+            {
+                // Ошибки записи профиля (нет прав, путь занят, повреждённый файл) не молчат.
+                foreach (var error in saveErrors.Distinct(StringComparer.Ordinal))
+                {
+                    LogError(Tr("storage_issue", ("text", error)));
+                }
+                SetStatus(Tr("storage_issue", ("text", saveErrors[0])));
+                RequestFrame();
+            }
             if ((_cfgDirty || _cacheDirty) && !_closing)
             {
                 ScheduleSave(60);

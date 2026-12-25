@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -103,7 +104,7 @@ public static class SteamCmd
                     }
                     catch (Exception)
                     {
-                        // Не удалось запустить taskkill — процесс мог уже завершиться.
+                        // Не удалось запустить taskkill - процесс мог уже завершиться.
                     }
                     process.WaitForExit(4000);
                 }
@@ -111,7 +112,7 @@ public static class SteamCmd
         }
         catch (Exception)
         {
-            // Процесс уже завершён/недоступен — ничего не делаем.
+            // Процесс уже завершён/недоступен - ничего не делаем.
         }
     }
 
@@ -143,7 +144,7 @@ public static class SteamCmd
         Exception? lastError = null;
         try
         {
-            // Две попытки пройти все источники; между попытками — пауза.
+            // Две попытки пройти все источники; между попытками - пауза.
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 foreach (var source in sources)
@@ -153,7 +154,7 @@ public static class SteamCmd
                     string? candidate = null;
                     try
                     {
-                        // Скачивание потоково; общий таймаут на попытку 60 c (отмена пользователя — отдельно).
+                        // Скачивание потоково; общий таймаут на попытку 60 c (отмена пользователя - отдельно).
                         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel))
                         {
                             timeout.CancelAfter(TimeSpan.FromSeconds(60));
@@ -162,7 +163,7 @@ public static class SteamCmd
                             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                             response.EnsureSuccessStatusCode();
                             var contentType = (response.Content.Headers.ContentType?.MediaType ?? "").ToLowerInvariant();
-                            // HTML-страница вместо архива означает ошибку/CDN-заглушку — архивом это не является.
+                            // HTML-страница вместо архива означает ошибку/CDN-заглушку - архивом это не является.
                             if (contentType.Contains("html", StringComparison.Ordinal))
                             {
                                 throw new SteamCMDError("Valve returned an HTML page instead of the archive");
@@ -203,7 +204,7 @@ public static class SteamCmd
                         {
                             Core.SafeExtract(archive, root, cancel);
                         }
-                        // Ищем steamcmd.exe в корне, а если архив вложил его в подпапку — рекурсивно.
+                        // Ищем steamcmd.exe в корне, а если архив вложил его в подпапку - рекурсивно.
                         candidate = Path.Combine(root, "steamcmd.exe");
                         if (!File.Exists(candidate))
                         {
@@ -242,7 +243,7 @@ public static class SteamCmd
                         log?.Invoke("SteamCMD: ready");
                         return candidate;
                     }
-                    // Архив корректен, но exe в нём не оказалось — считаем попытку неудачной.
+                    // Архив корректен, но exe в нём не оказалось - считаем попытку неудачной.
                     lastError = new SteamCMDError("steamcmd.exe was not found in Valve's archive");
                     DeleteTreeQuietly(root);
                     Directory.CreateDirectory(root);
@@ -254,7 +255,7 @@ public static class SteamCmd
         }
         finally
         {
-            // Свой клиент освобождаем; переданный вызывающим — нет.
+            // Свой клиент освобождаем; переданный вызывающим - нет.
             if (ownClient)
             {
                 client.Dispose();
@@ -387,7 +388,7 @@ public static class SteamCmd
                         lastReport = percent / 25 * 25;
                     }
                 }
-                // 3. Успешное скачивание элемента — пишем ID в журнал.
+                // 3. Успешное скачивание элемента - пишем ID в журнал.
                 var success = SuccessRegex.Match(line);
                 if (success.Success && log is not null)
                 {
@@ -408,7 +409,7 @@ public static class SteamCmd
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            // Не удалось запустить процесс (нет файла/прав) — сообщаем как ошибку SteamCMD.
+            // Не удалось запустить процесс (нет файла/прав) - сообщаем как ошибку SteamCMD.
             throw new SteamCMDError($"SteamCMD could not be started: {error.Message}");
         }
         process.BeginOutputReadLine();
@@ -425,7 +426,7 @@ public static class SteamCmd
             }
             catch (Exception)
             {
-                // Процесс уже завершился — отмена всё равно будет обработана ниже.
+                // Процесс уже завершился - отмена всё равно будет обработана ниже.
             }
         });
         try
@@ -451,7 +452,7 @@ public static class SteamCmd
                     }
                     catch (Exception)
                     {
-                        // Игнорируем — ниже проверим HasExited.
+                        // Игнорируем - ниже проверим HasExited.
                     }
                     if (!process.HasExited)
                     {
@@ -473,7 +474,7 @@ public static class SteamCmd
                 found.Add(pid);
             }
         }
-        // SteamCMD не сообщил ошибок, но и карт нет — добавляем общую ошибку для UI.
+        // SteamCMD не сообщил ошибок, но и карт нет - добавляем общую ошибку для UI.
         if (found.Count == 0 && errors.Count == 0)
         {
             errors.Add("SteamCMD finished without map files");
@@ -508,13 +509,14 @@ public static class SteamCmd
     /// <summary>
     /// Атомарно заменяет &lt;destinationDir&gt;/&lt;pid&gt; свежескачанной картой из
     /// &lt;installDir&gt;/steamapps/workshop/content/730/&lt;pid&gt;. Копия собирается во временной
-    /// .tmp_&lt;pid&gt;, рядом пишется маркер niceslop_info.json (version_ts,
-    /// steam_time_updated_at_download, downloaded_at, source="steam", download_source="steam",
-    /// method="steamcmd-anonymous", archive=null). Старая папка уходит в &lt;pid&gt;.old; при сбое
-    /// она возвращается на место, временная папка удаляется. Возвращает путь установленной папки.
-    /// Если Steam не вернул карту с VPK — SteamCMDError("Steam did not return map files for &lt;pid&gt;").
+    /// .tmp_&lt;pid&gt; и содержит только файлы, полученные от SteamCMD. Старая папка уходит
+    /// в &lt;pid&gt;.old; при сбое она возвращается на место, временная папка удаляется.
+    /// Метаданные загрузки пишутся не сюда, а в niceslop_info_&lt;pid&gt; профиля NiceSlop.
+    /// Возвращает путь установленной папки.
+    /// Если Steam не вернул карту с VPK - SteamCMDError("Steam did not return map files for &lt;pid&gt;").
     /// </summary>
-    public static string InstallWorkshopItem(string installDir, string pid, string destinationDir, long? versionTs = null)
+    public static string InstallWorkshopItem(string installDir, string pid, string destinationDir,
+        Action<string>? installed = null)
     {
         var id = pid ?? "";
         var source = Path.Combine(installDir, "steamapps", "workshop", "content", "730", id);
@@ -535,29 +537,13 @@ public static class SteamCmd
         }
         Directory.CreateDirectory(temporary);
         var madeBackup = false;
+        var placedNew = false;
         try
         {
             // 1. Копируем скачанные файлы во временную папку.
             CopyDirectory(source, temporary);
-            // 2. Маркер: version_ts — версия из Steam API либо текущее время; дата скачивания — сейчас.
-            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var stamp = versionTs.HasValue && versionTs.Value != 0 ? versionTs.Value : now;
-            var marker = new JsonObject
-            {
-                ["version_ts"] = stamp,
-                ["steam_time_updated_at_download"] = versionTs.HasValue ? JsonValue.Create(versionTs.Value) : null,
-                ["downloaded_at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                ["source"] = "steam",
-                ["download_source"] = "steam",
-                ["method"] = "steamcmd-anonymous",
-                ["archive"] = null,
-            };
-            var markerPath = Path.Combine(temporary, Core.MapInfoName);
-            if (!Storage.WriteJson(markerPath, marker))
-            {
-                throw new IOException($"Не удалось записать маркер карты: {markerPath}");
-            }
-            // 3. Старую установленную папку уводим в .old (если она есть), затем ставим новую.
+            // 2. Старую установленную папку уводим в .old (если она есть), затем ставим новую.
+            // В игровую папку не добавляется ни одного служебного файла NiceSlop.
             if (Directory.Exists(final))
             {
                 if (Directory.Exists(backup))
@@ -568,7 +554,11 @@ public static class SteamCmd
                 madeBackup = true;
             }
             Directory.Move(temporary, final);
-            // 4. Успех: резервная копия больше не нужна.
+            placedNew = true;
+            // Вызывающий код сохраняет метаданные в профиле до удаления резервной копии:
+            // при ошибке записи новая папка убирается, а старая версия возвращается на место.
+            installed?.Invoke(final);
+            // 3. Успех: резервная копия больше не нужна.
             if (madeBackup)
             {
                 DeleteTreeQuietly(backup);
@@ -578,6 +568,10 @@ public static class SteamCmd
         {
             // Сбой: временную папку удаляем, старую установку возвращаем на место, если её уже успели убрать.
             DeleteTreeQuietly(temporary);
+            if (placedNew && Directory.Exists(final))
+            {
+                DeleteTreeQuietly(final);
+            }
             if (madeBackup && Directory.Exists(backup) && !Directory.Exists(final))
             {
                 try
@@ -586,7 +580,7 @@ public static class SteamCmd
                 }
                 catch (Exception)
                 {
-                    // Не смогли вернуть backup — исходная ошибка важнее, пробрасываем её.
+                    // Не смогли вернуть backup - исходная ошибка важнее, пробрасываем её.
                 }
             }
             throw;
@@ -627,7 +621,7 @@ public static class SteamCmd
     }
 
     /// <summary>
-    /// Удаляет временные скачивания SteamCMD, не трогая установленные карты. pid == null —
+    /// Удаляет временные скачивания SteamCMD, не трогая установленные карты. pid == null -
     /// удалить всё дерево &lt;installRoot&gt;; иначе только .../content/730/&lt;pid&gt; и пустые
     /// служебные папки (730, content, workshop, steamapps, root). Ошибки не бросаются:
     /// пишутся в log, метод возвращает false.
@@ -646,7 +640,7 @@ public static class SteamCmd
                 }
                 return true;
             }
-            // Нецифровой pid не может быть именем папки карты — ничего не удаляем.
+            // Нецифровой pid не может быть именем папки карты - ничего не удаляем.
             if (pid.Length == 0 || !pid.All(char.IsDigit))
             {
                 return true;
@@ -682,7 +676,7 @@ public static class SteamCmd
                 }
                 catch (Exception)
                 {
-                    // Папка не пуста или занята — оставляем как есть.
+                    // Папка не пуста или занята - оставляем как есть.
                 }
             }
             return true;

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Net.Http;
 using System.Text.Json.Nodes;
 using NiceSlop.Core;
 using CoreLib = NiceSlop.Core.Core;
@@ -19,12 +20,20 @@ public sealed partial class MainForm : Form
     private readonly DownloadQueue _queue = new();
     private readonly List<LogEntry> _logs = new();
     private readonly Dictionary<string, int> _rev = new();
+    private readonly HashSet<string> _infoBackedIds = new(StringComparer.Ordinal);
+    private List<GameMapFolder> _gameFolders = new();
     private readonly Dictionary<string, string> _selectedMapNames = new(StringComparer.Ordinal);
     private readonly HashSet<string> _pending = new(StringComparer.Ordinal);
     private readonly HashSet<string> _busyMeta = new(StringComparer.Ordinal);
     private readonly HashSet<string> _peopleInflight = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _imgInflight = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (Image Image, long Mtime)> _thumbCache = new();
+    // Медиа для всех представлений: обложка, встроенные кадры и радар в фоне читаются один раз.
+    private readonly Dictionary<string, LocalMapMedia> _embeddedMedia = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _mediaLoading = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Bitmap> _mediaRenderCache = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _mediaGate = new(2, 2);
+    private int _mediaTick;
     private readonly SemaphoreSlim _saveGate = new(1, 1);
     private readonly Dictionary<string, MapDetailsForm> _detailWindows = new(StringComparer.Ordinal);
 
@@ -55,8 +64,12 @@ public sealed partial class MainForm : Form
     private bool _cloudInflight;
     private int _cloudGen;
     private int _scanGen;
+    private int _gameScanGen;
     private int _pathsGen;
     private CancellationTokenSource? _scanCts;
+    private CancellationTokenSource? _gameScanCts;
+    private bool _scanRunning;
+    private bool _gameScanning;
     private bool _steamUpdateWaiting;
     private bool _steamUpdateRunning;
     private int _steamOk;
@@ -92,6 +105,8 @@ public sealed partial class MainForm : Form
     private FlowLayoutPanel _detailBody = null!;
     private Panel _pageBar = null!;
     private Panel _bottomBar = null!;
+    private Panel _scanCancelHost = null!;
+    private FlatButton _scanCancelButton = null!;
     private MapView _mapView = null!;
     private DarkComboBox _modeCombo = null!;
     private DarkComboBox _viewCombo = null!;
@@ -104,6 +119,7 @@ public sealed partial class MainForm : Form
     private System.Windows.Forms.Timer _searchTimer = null!;
     private System.Windows.Forms.Timer _saveTimer = null!;
     private System.Windows.Forms.Timer _clockTimer = null!;
+    private System.Windows.Forms.Timer _mediaTimer = null!;
     private bool _refreshingGroups;
     private bool _refreshingPage;
     private string _detailSig = "";
@@ -131,6 +147,9 @@ public sealed partial class MainForm : Form
     internal Icon? AppIcon => _appIcon;
     internal SteamGate Gate => _gate;
     internal IReadOnlyList<string> KnownPaths => _detectedPaths;
+    internal IReadOnlyList<string> SearchPaths => CoreLib.DedupePaths(
+        (_state.Config.SearchPaths ?? new List<string>()).Concat(_detectedPaths));
+    internal string LocalRoot => _localRoot;
     internal int RevisionOf(string pid) => _rev.GetValueOrDefault(pid);
     internal bool HasSavedWindow(string kind) => _state.Config.WindowPositions.TryGetValue(kind, out var position) && position.Length >= 2;
 
@@ -221,9 +240,13 @@ public sealed partial class MainForm : Form
         // Часы обновляют подсказку о паузе Steam и подпись состояния.
         _clockTimer = new System.Windows.Forms.Timer { Interval = 250 };
         _clockTimer.Tick += (_, _) => UpdatePauseLabel();
+        // Медиа-слайдшоу: обложка, кадры и радар сменяют друг друга во всех представлениях.
+        _mediaTimer = new System.Windows.Forms.Timer { Interval = 3500 };
+        _mediaTimer.Tick += (_, _) => AdvanceMediaShow();
 
         BuildUi();
         _clockTimer.Start();
+        _mediaTimer.Start();
 
         Shown += (_, _) =>
         {
@@ -248,7 +271,7 @@ public sealed partial class MainForm : Form
     /// <summary>Перевод строки без аргументов.</summary>
     internal string Tr(string key) => Languages.Tr(_lang, key);
 
-    /// <summary>Локализованная подпись режима игры (ALL/ZE/ZM/MG/OTHER).</summary>
+    /// <summary>Локализованная подпись режима игры (ALL/ZE/ZM/MG_COOP/SURF/KZ_BHOP/OTHER).</summary>
     internal string ModeText(string key) => Languages.ModeLabel(_lang, key);
 
     /// <summary>Локализованная подпись вида списка (list/grid) из таблицы переводов.</summary>
@@ -311,7 +334,7 @@ public sealed partial class MainForm : Form
         }
     }
 
-    /// <summary>Возвращает картинку для вкладки «О программе».</summary>
+    /// <summary>Возвращает картинку для вкладки "О программе".</summary>
     internal Image? GetAboutImage()
     {
         if (_aboutImage is not null)
@@ -529,7 +552,7 @@ public sealed partial class MainForm : Form
             Dock = DockStyle.Top,
             Height = 56,
             BackColor = Theme.Head,
-            Padding = new Padding(14, 9, 14, 7),
+            Padding = new Padding(14, 13, 14, 13),
         };
         var flow = new FlowLayoutPanel
         {
@@ -541,6 +564,17 @@ public sealed partial class MainForm : Form
             Padding = new Padding(0),
             Margin = new Padding(0),
         };
+        void StyleToolbarButton(FlatButton button, int rightMargin)
+        {
+            var measured = TextRenderer.MeasureText(button.Text, button.Font);
+            button.AutoSize = false;
+            button.MinimumSize = Size.Empty;
+            button.Padding = new Padding(0);
+            button.TextAlign = ContentAlignment.MiddleCenter;
+            button.Height = 30;
+            button.Width = Math.Max(72, measured.Width + 24);
+            button.Margin = new Padding(0, 0, rightMargin, 0);
+        }
 
         var modeLabel = Theme.Label(Tr("mode"), bg: Theme.Head);
         modeLabel.Margin = new Padding(0, 8, 0, 0);
@@ -549,7 +583,8 @@ public sealed partial class MainForm : Form
         _modeCombo = new DarkComboBox
         {
             Width = 118,
-            Margin = new Padding(6, 5, 10, 0),
+            Height = 30,
+            Margin = new Padding(6, 0, 10, 0),
             AccessibleName = Tr("mode"),
         };
         foreach (var key in CoreLib.Modes)
@@ -583,7 +618,8 @@ public sealed partial class MainForm : Form
         _searchBox = new SearchBox(_searchQuery, Tr("search_placeholder"))
         {
             Width = 240,
-            Margin = new Padding(6, 3, 8, 0),
+            Height = 30,
+            Margin = new Padding(6, 0, 8, 0),
             AccessibleName = Tr("search"),
         };
         _searchBox.TextChanged += (_, _) =>
@@ -617,20 +653,24 @@ public sealed partial class MainForm : Form
 
         var settingsButton = new FlatButton(Tr("settings_btn"), FlatButtonKind.Accent)
         {
-            Margin = new Padding(0, 2, 3, 0),
+            Margin = new Padding(3, 0, 3, 0),
         };
+        StyleToolbarButton(settingsButton, 3);
         settingsButton.Click += (_, _) => ShowSettings();
         flow.Controls.Add(settingsButton);
 
-        var helpButton = new FlatButton(Tr("help_btn")) { Margin = new Padding(0, 2, 3, 0) };
+        var helpButton = new FlatButton(Tr("help_btn"));
+        StyleToolbarButton(helpButton, 3);
         helpButton.Click += (_, _) => ShowHelp();
         flow.Controls.Add(helpButton);
 
-        var logButton = new FlatButton(Tr("log_btn")) { Margin = new Padding(0, 2, 3, 0) };
+        var logButton = new FlatButton(Tr("log_btn"));
+        StyleToolbarButton(logButton, 3);
         logButton.Click += (_, _) => ShowLog();
         flow.Controls.Add(logButton);
 
-        _queueButton = new FlatButton(QueueButtonText()) { Margin = new Padding(0, 2, 10, 0) };
+        _queueButton = new FlatButton(QueueButtonText());
+        StyleToolbarButton(_queueButton, 10);
         _queueButton.Click += (_, _) => ShowDownloadQueue();
         flow.Controls.Add(_queueButton);
 
@@ -641,7 +681,8 @@ public sealed partial class MainForm : Form
         _viewCombo = new DarkComboBox
         {
             Width = 136,
-            Margin = new Padding(6, 5, 0, 0),
+            Height = 30,
+            Margin = new Padding(6, 0, 0, 0),
             AccessibleName = Tr("view"),
         };
         _viewCombo.Items.Add(ViewLabel("list"));
@@ -658,7 +699,7 @@ public sealed partial class MainForm : Form
         flow.Controls.Add(_viewCombo);
 
         // Подпись паузы Steam больше не живёт в верхней панели: она выводится
-        // в нижней строке сразу после «на диске: …» и не перекрывает «Вид:».
+        // в нижней строке сразу после "на диске: …" и не перекрывает "Вид:".
         _topBar.Controls.Add(flow);
         var topGradient = new GradientStrip(3);
 
@@ -673,7 +714,7 @@ public sealed partial class MainForm : Form
         _mapView = new MapView
         {
             Dock = DockStyle.Fill,
-            ThumbnailProvider = GetThumbnail,
+            ThumbnailProvider = GetDisplayImage,
             BrandText = "NICESLOP: MAP MANAGER",
             NoPreviewText = "no preview",
             DetailsText = Tr("details"),
@@ -687,7 +728,7 @@ public sealed partial class MainForm : Form
         {
             Dock = DockStyle.Left,
             // Ширина чуть больше прежней, чтобы названия источников
-            // («Коллекция Steam (N)») помещались в кнопках целиком.
+            // ("Коллекция Steam (N)") помещались в кнопках целиком.
             Width = 220,
             BackColor = Theme.Bg,
             Padding = new Padding(0, 0, 8, 0),
@@ -786,17 +827,34 @@ public sealed partial class MainForm : Form
             BackColor = Theme.Head,
         };
         var bottomGradient = new GradientStrip(2) { Dock = DockStyle.Top };
+        _scanCancelHost = new Panel
+        {
+            Dock = DockStyle.Right,
+            Width = 170,
+            BackColor = Theme.Head,
+            Padding = new Padding(4, 4, 8, 4),
+            Visible = false,
+        };
+        _scanCancelButton = new FlatButton(Tr("scan_cancel_btn"), FlatButtonKind.Small)
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            TextAlign = ContentAlignment.MiddleCenter,
+        };
+        _scanCancelButton.Click += (_, _) => CancelScans();
+        _scanCancelHost.Controls.Add(_scanCancelButton);
         _statusLabel = Theme.Label(Tr("ready"), sub: true, bg: Theme.Head, size: 9f);
         _statusLabel.AutoSize = false;
         _statusLabel.Dock = DockStyle.Fill;
         _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
         _statusLabel.Padding = new Padding(16, 0, 16, 0);
         _bottomBar.Controls.Add(_statusLabel);
+        _bottomBar.Controls.Add(_scanCancelHost);
         _bottomBar.Controls.Add(bottomGradient);
 
         // Докинг WinForms обрабатывает элементы с конца коллекции. Поэтому
         // сначала добавляем заполняющую область и нижние панели, а верхние
-        // панели — последними: тогда они резервируют своё место и не перекрываются.
+        // панели - последними: тогда они резервируют своё место и не перекрываются.
         Controls.Add(_mainArea);
         Controls.Add(_pageBar);
         Controls.Add(_bottomBar);
@@ -868,7 +926,7 @@ public sealed partial class MainForm : Form
 
     /// <summary>
     /// Обновляет подпись паузы Steam в нижней строке состояния. Текст паузы
-    /// дописывается сразу после «на диске: …», а не выводится поверх «Вид:».
+    /// дописывается сразу после "на диске: …", а не выводится поверх "Вид:".
     /// </summary>
     private void UpdatePauseLabel()
     {
@@ -885,7 +943,7 @@ public sealed partial class MainForm : Form
         ComposeCountsLabel();
     }
 
-    /// <summary>Собирает строку «Карт: … · … · на диске: …» вместе с паузой Steam.</summary>
+    /// <summary>Собирает строку "Карт: … · … · на диске: …" вместе с паузой Steam.</summary>
     private void ComposeCountsLabel()
     {
         if (_countLabel is null || _countLabel.IsDisposed)
@@ -928,7 +986,7 @@ public sealed partial class MainForm : Form
         }
     }
 
-    /// <summary>Сохраняет в настройках прямоугольник окна и признак «развёрнуто».</summary>
+    /// <summary>Сохраняет в настройках прямоугольник окна и признак "развёрнуто".</summary>
     private bool CaptureWindowBounds(string kind, Form form)
     {
         try
@@ -1008,7 +1066,7 @@ public sealed partial class MainForm : Form
             };
         }
         // Закрытие пишем именно по FormClosed: событие срабатывает при любом
-        // способе закрытия — крестик, кнопка «Закрыть», Alt+F4, закрытие
+        // способе закрытия - крестик, кнопка "Закрыть", Alt+F4, закрытие
         // родительского окна или смена языка.
         form.FormClosed += (_, _) => LogWindowClosed(kind, form);
     }
@@ -1209,7 +1267,7 @@ public sealed partial class MainForm : Form
         }
     }
 
-    /// <summary>Обрабатывает общие горячие клавиши: Ctrl+F — поиск, F5 — обновление сведений.</summary>
+    /// <summary>Обрабатывает общие горячие клавиши: Ctrl+F - поиск, F5 - обновление сведений.</summary>
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == (Keys.Control | Keys.F))

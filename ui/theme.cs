@@ -32,11 +32,15 @@ public static class Theme
     public static readonly Color Ink = Hex("#0b1622");
     public static readonly Color Off = Hex("#243447");
     public static readonly Color Zm = Hex("#e0574a");
+    public static readonly Color Orange = Hex("#f08a32");
+    public static readonly Color GameCs2 = Hex("#66c0f4");
+    public static readonly Color GameCsgo = Hex("#f2c94c");
+    public static readonly Color GameCss = Hex("#7bd88f");
     public static readonly Color Sel = Hex("#1d3e55");
     public static readonly Color Shadow = Hex("#0f1b27");
 
     // Шрифты интерфейса: Segoe UI для обычного текста, Consolas для ID и имён карт.
-    // Обычный текст — только Normal/400, как в прежнем дизайне: крупнее и жирнее
+    // Обычный текст - только Normal/400, как в прежнем дизайне: крупнее и жирнее
     // он становится только у заголовков, меток и акцентных кнопок.
     public static readonly Font Brand = new("Segoe UI", 15f, FontStyle.Bold, GraphicsUnit.Point);
     public static readonly Font Title = new("Segoe UI", 10.5f, FontStyle.Regular, GraphicsUnit.Point);
@@ -68,9 +72,22 @@ public static class Theme
     /// <summary>Цвет метки режима игры.</summary>
     public static Color ModeColor(string? mode) => mode switch
     {
-        "ZE" => Accent,
-        "ZM" => Zm,
-        "MG" => Ok,
+        // ZE - красный, ZM - оранжевый; остальные режимы сохраняют свои цвета.
+        "ZE" => Zm,
+        "ZM" => Orange,
+        // MG и COOP объединены в один зелёный режим, KZ и BHOP - в один сиреневый.
+        "MG_COOP" => Ok,
+        "SURF" => Hex("#4dd0e1"),
+        "KZ_BHOP" => Hex("#c792ea"),
+        _ => Miss,
+    };
+
+    /// <summary>Цвет подписи игры: CS2 - голубой, CS:GO - жёлтый, CS:S - зелёный.</summary>
+    public static Color GameColor(string? game) => game switch
+    {
+        "cs2" => GameCs2,
+        "csgo" => GameCsgo,
+        "css" => GameCss,
         _ => Miss,
     };
 
@@ -80,6 +97,7 @@ public static class Theme
         "ok" => Ok,
         "update" => Upd,
         "unverified" => Accent,
+        "local" => Accent,
         _ => Miss,
     };
 
@@ -492,7 +510,7 @@ public sealed class FlatButton : Button
         if (_kind is FlatButtonKind.Page)
         {
             // Номер страницы всегда рисуется целиком по центру: прежний вариант
-            // с EndEllipsis и боковым отступом превращал «1» в «1...».
+            // с EndEllipsis и боковым отступом превращал "1" в "1...".
             flags |= TextFormatFlags.HorizontalCenter;
         }
         else if (_kind == FlatButtonKind.Tab)
@@ -515,14 +533,21 @@ public sealed class FlatButton : Button
             rect.Y += Padding.Top;
             rect.Height = Math.Max(0, rect.Height - Padding.Vertical);
         }
-        // GDI-текст (TextRenderer) с ClearType — чёткий, без «зернистости» GDI+.
+        // GDI-текст (TextRenderer) с ClearType - чёткий, без "зернистости" GDI+.
+        // Кнопка группы с эмодзи рисуется по кускам: обычный текст прежним шрифтом,
+        // эмодзи - шрифтом Segoe UI Emoji, иначе GDI показывал бы квадратики.
+        if (_kind == FlatButtonKind.Group && EmojiText.ContainsEmoji(Text))
+        {
+            EmojiText.Draw(pevent.Graphics, Text, Font, rect, ForeColor, ellipsis: true);
+            return;
+        }
         TextRenderer.DrawText(pevent.Graphics, Text, Font, rect, ForeColor, flags);
     }
 }
 
 /// <summary>
 /// Декоративная градиентная полоса под шапкой и над строкой состояния.
-/// Повторяет фирменный переход «тёмный — голубой — зелёный — голубой — тёмный».
+/// Повторяет фирменный переход "тёмный - голубой - зелёный - голубой - тёмный".
 /// </summary>
 public sealed class GradientStrip : Control
 {

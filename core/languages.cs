@@ -11,14 +11,14 @@ namespace NiceSlop.Core;
 /// <summary>
 /// Язык интерфейса в реестре: код, отображаемое название, таблица строк и признак встроенного языка.
 /// Встроенные ru/en загружаются из внедрённого ресурса NiceSlop.locales.json;
-/// внешние языки — из пользовательских файлов languages/*.json.
+/// внешние языки - из пользовательских файлов languages/*.json.
 /// </summary>
 public sealed class LanguageInfo
 {
     // Код языка в нижнем регистре: ru, en, de, pt-br, ...
     public string Code { get; set; } = "";
 
-    // Название языка для списка выбора (1–40 символов).
+    // Название языка для списка выбора (1-40 символов).
     public string Name { get; set; } = "";
 
     // Таблица строк: плоские ключи и вложенные объекты "views"/"modes".
@@ -49,7 +49,7 @@ public static class Languages
     // Ограничение длины названия языка (символов Unicode).
     public const int MaxNameLength = 40;
 
-    // Код языка: 2–16 символов, начинается с латинской буквы; буквы, цифры, '-' и '_'.
+    // Код языка: 2-16 символов, начинается с латинской буквы; буквы, цифры, '-' и '_'.
     private static readonly Regex CodeRegex = new(@"\A[A-Za-z][A-Za-z0-9_-]{1,15}\z",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
@@ -83,7 +83,7 @@ public static class Languages
     // Кэш встроенных таблиц: код -> JsonObject (только чтение, не изменяется).
     private static Dictionary<string, JsonObject>? _builtinTables;
 
-    // Активный реестр, установленный UI через SetActiveRegistry (null — только встроенные).
+    // Активный реестр, установленный UI через SetActiveRegistry (null - только встроенные).
     private static Dictionary<string, LanguageInfo>? _active;
 
     // Кодировка UTF-8 без BOM и с исключением на битых байтах (как errors="strict" при чтении файла).
@@ -130,7 +130,7 @@ public static class Languages
                     {
                         foreach (var code in BuiltinOrder)
                         {
-                            // Каждый встроенный язык — объект строк; всё остальное игнорируем.
+                            // Каждый встроенный язык - объект строк; всё остальное игнорируем.
                             if (root[code] is JsonObject table)
                             {
                                 tables[code] = (JsonObject)table.DeepClone();
@@ -228,7 +228,7 @@ public static class Languages
             }
             if (Array.IndexOf(NestedKeys, pair.Key) >= 0)
             {
-                // views/modes обязаны быть объектами, значения внутри — только строками.
+                // views/modes обязаны быть объектами, значения внутри - только строками.
                 if (pair.Value is not JsonObject nested)
                 {
                     return (false, $"strings.{pair.Key} {NestedNotObjectError}");
@@ -255,7 +255,7 @@ public static class Languages
 
     /// <summary>
     /// Читает и валидирует один файл языка. Возвращает (info, error): при ошибке info == null,
-    /// error — сообщение с именем файла (для журнала/списка сообщений UI).
+    /// error - сообщение с именем файла (для журнала/списка сообщений UI).
     /// </summary>
     private static (LanguageInfo? Info, string Error) ParseLanguageFile(string path)
     {
@@ -283,7 +283,7 @@ public static class Languages
         {
             return (null, $"{fileName}: ожидается JSON-объект");
         }
-        // Поле code: строка, прошедшая шаблон; хранимый код — в нижнем регистре.
+        // Поле code: строка, прошедшая шаблон; хранимый код - в нижнем регистре.
         if (data["code"] is not JsonValue codeNode || !codeNode.TryGetValue<string>(out var rawCode))
         {
             return (null, $"{fileName}: {CodeError}");
@@ -328,7 +328,7 @@ public static class Languages
 
     /// <summary>
     /// Файлы языков в папке: только *.json, не начинающиеся с "_" или "."; сортировка по имени
-    /// без учёта регистра, затем по точному имени. Отсутствующая/недоступная папка — пустой список.
+    /// без учёта регистра, затем по точному имени. Отсутствующая/недоступная папка - пустой список.
     /// </summary>
     private static List<string> LanguageFiles(string languagesDir)
     {
@@ -390,7 +390,7 @@ public static class Languages
             if (registry.TryGetValue(info.Code, out var existing))
             {
                 // Переопределение встроенного или ранее загруженного языка: позиция сохраняется,
-                // Builtin не меняется (ru/en остаются встроенными), source — имя файла.
+                // Builtin не меняется (ru/en остаются встроенными), source - имя файла.
                 existing.Name = info.Name;
                 existing.Strings = MergeStrings(existing.Strings, info.Strings);
                 existing.Source = info.Source;
@@ -449,7 +449,7 @@ public static class Languages
     {
         var created = new List<string>();
         Directory.CreateDirectory(languagesDir);
-        // readme.txt — только если отсутствует.
+        // readme.txt - только если отсутствует.
         var readme = Path.Combine(languagesDir, ReadmeName);
         if (!File.Exists(readme))
         {
@@ -474,7 +474,7 @@ public static class Languages
         return created;
     }
 
-    /// <summary>Устанавливает активный реестр для Lookup/Tr/ModeLabel; null — использовать только встроенные таблицы.</summary>
+    /// <summary>Устанавливает активный реестр для Lookup/Tr/ModeLabel; null - использовать только встроенные таблицы.</summary>
     public static void SetActiveRegistry(Dictionary<string, LanguageInfo>? registry)
     {
         lock (Gate)
@@ -494,7 +494,7 @@ public static class Languages
 
     /// <summary>
     /// Таблица строк для кода: сначала активный реестр, затем встроенная таблица. Для внешних
-    /// кодов при наличии активного реестра встроенной таблицы нет (источник истины — реестр).
+    /// кодов при наличии активного реестра встроенной таблицы нет (источник истины - реестр).
     /// Если запись реестра для ru/en отсутствует или пуста, используется встроенная таблица.
     /// </summary>
     private static JsonObject? TableFor(string? code, Dictionary<string, LanguageInfo>? registry)
@@ -531,7 +531,7 @@ public static class Languages
     }
 
     /// <summary>
-    /// Строка для языка и ключа; если её нет нигде — сам ключ. Цепочка: выбранный язык ->
+    /// Строка для языка и ключа; если её нет нигде - сам ключ. Цепочка: выбранный язык ->
     /// встроенный английский -> встроенный русский -> ключ. Вложенные views/modes здесь не
     /// возвращаются (для режимов есть ModeLabel).
     /// </summary>
@@ -589,14 +589,14 @@ public static class Languages
         return Format(template, values);
     }
 
-    /// <summary>Перевод ключа с подстановкой из готового словаря (null — без подстановки).</summary>
+    /// <summary>Перевод ключа с подстановкой из готового словаря (null - без подстановки).</summary>
     public static string Tr(string? lang, string key, IReadOnlyDictionary<string, object?>? args)
     {
         var template = Lookup(lang, key);
         return args is null ? template : Format(template, args);
     }
 
-    // Шаблон плейсхолдера: {name}, где name — латинский идентификатор. Фигурные скобки JSON
+    // Шаблон плейсхолдера: {name}, где name - латинский идентификатор. Фигурные скобки JSON
     // (с кавычками, двоеточиями, переводами строк) под этот шаблон не подходят и не трогаются.
     private static readonly Regex PlaceholderRegex = new(@"\{([A-Za-z_][A-Za-z0-9_]*)\}",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -628,14 +628,14 @@ public static class Languages
         return PlaceholderRegex.Replace(template, match =>
         {
             var name = match.Groups[1].Value;
-            // Если значение не передано — оставляем исходный текст токена.
+            // Если значение не передано - оставляем исходный текст токена.
             return values.TryGetValue(name, out var value) ? FormatValue(value) : match.Value;
         });
     }
 
     /// <summary>
     /// Отображаемое название режима (ALL/ZE/ZM/MG/OTHER) из вложенного объекта modes;
-    /// цепочка языков та же (выбранный -> en -> ru), при отсутствии — сам ключ.
+    /// цепочка языков та же (выбранный -> en -> ru), при отсутствии - сам ключ.
     /// </summary>
     public static string ModeLabel(string? lang, string key)
     {

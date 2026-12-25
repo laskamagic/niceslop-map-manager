@@ -61,7 +61,7 @@ public static class LogClassifier
 /// </summary>
 public static class LogBook
 {
-    // Кодировка UTF-8 без BOM — так файлы читаются и старым, и новым кодом.
+    // Кодировка UTF-8 без BOM - так файлы читаются и старым, и новым кодом.
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
     /// <summary>Путь к сегодняшнему (или указанному дню) журналу в папке logs.</summary>
@@ -73,7 +73,7 @@ public static class LogBook
 
     /// <summary>
     /// Дописывает одну строку в журнал. Если файл уже больше limitBytes, он переименовывается
-    /// в niceslop_&lt;дата&gt;.old_HHmmss.log (при совпадении — с суффиксом _2, _3, ...),
+    /// в niceslop_&lt;дата&gt;.old_HHmmss.log (при совпадении - с суффиксом _2, _3, ...),
     /// после чего создаётся новый файл. Любая ошибка ввода-вывода проглатывается: журнал не
     /// должен ломать действие пользователя.
     /// </summary>
@@ -169,7 +169,7 @@ public static class LogBook
                     {
                         continue;
                     }
-                    // Время в наносекундах (100-нс тики * 100) — как st_mtime_ns в старом коде.
+                    // Время в наносекундах (100-нс тики * 100) - как st_mtime_ns в старом коде.
                     var stamp = info.LastWriteTimeUtc.Ticks * 100L;
                     dated.Add((stamp, path));
                 }
@@ -194,7 +194,7 @@ public static class LogBook
         }
         catch (Exception)
         {
-            // Папка logs недоступна — возвращаем то, что уже нашли.
+            // Папка logs недоступна - возвращаем то, что уже нашли.
         }
         return files;
     }
@@ -248,7 +248,7 @@ public static class LogBook
             }
             catch (Exception)
             {
-                // Нечитаемый файл пропускаем — остальная история остаётся доступной.
+                // Нечитаемый файл пропускаем - остальная история остаётся доступной.
             }
         }
         // chunks собраны от новых к старым; разворачиваем в хронологический порядок и склеиваем.

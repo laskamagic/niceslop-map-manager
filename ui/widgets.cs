@@ -93,7 +93,16 @@ public sealed class SearchBox : Control
         if (_inner is not null)
         {
             const int border = 1;
-            _inner.Bounds = new Rectangle(border + 7, border + 2, Math.Max(10, Width - (border + 7) * 2), Math.Max(10, Height - (border + 2) * 2));
+            // Нативную однострочную рамку ставим ровно по высоте текста и центрируем по вертикали:
+            // при растянутой AutoSize=false рамке текст и курсор WinForms уезжали к верхнему краю.
+            int textHeight = _inner.PreferredHeight;
+            if (textHeight <= 0 || textHeight > Height)
+            {
+                textHeight = Math.Max(10, Height - 6);
+            }
+            int y = Math.Max(border, (Height - textHeight) / 2);
+            const int insetX = 9;
+            _inner.Bounds = new Rectangle(insetX, y, Math.Max(10, Width - insetX * 2), textHeight);
         }
     }
 
@@ -113,7 +122,7 @@ public sealed class SearchBox : Control
         }
         if (_inner.TextLength == 0 && _placeholder.Length > 0)
         {
-            var textRect = new Rectangle(1 + 7, 1, Math.Max(10, Width - 16), Height - 2);
+            var textRect = new Rectangle(1 + 8, 1, Math.Max(10, Width - 18), Height - 2);
             TextRenderer.DrawText(g, _placeholder, _inner.Font, textRect, _focused ? Theme.Sub : Theme.Miss,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis |
                 TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
@@ -703,7 +712,7 @@ public sealed class DarkScrollBar : Control
 }
 
 /// <summary>
-/// Панель с собственной тёмной полосой прокрутки. Содержимое — обычно
+/// Панель с собственной тёмной полосой прокрутки. Содержимое - обычно
 /// FlowLayoutPanel с AutoSize: панель сама задаёт ему ширину, подставляет
 /// высоту и сдвигает по вертикали, а колесо мыши перехватывает у всех детей.
 /// </summary>

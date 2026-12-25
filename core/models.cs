@@ -27,7 +27,7 @@ public sealed class MapInfo
     // Размер файлов карты в Workshop по данным Steam API (байты).
     [JsonPropertyName("ws_size")] public long WsSize { get; set; }
 
-    // SteamID автора (creator) — используется для чтения ника со страницы профиля.
+    // SteamID автора (creator) - используется для чтения ника со страницы профиля.
     [JsonPropertyName("creator")] public string Creator { get; set; } = "";
 
     // Отображаемый ник автора карты.
@@ -36,7 +36,7 @@ public sealed class MapInfo
     // Ники соавторов (без автора), в порядке со страницы карты.
     [JsonPropertyName("coauthors")] public List<string> Coauthors { get; set; } = new();
 
-    // Режим карты: ZE, ZM, MG или OTHER. Значение ALL допустимо только в фильтре, не у карты.
+    // Режим карты: ZE, ZM, MG_COOP, SURF, KZ_BHOP или OTHER. ALL допустим только в фильтре.
     [JsonPropertyName("mode")] public string Mode { get; set; } = "OTHER";
 
     // Теги карты одной строкой через пробел (как их отдаёт Steam API).
@@ -60,13 +60,13 @@ public sealed class MapInfo
     // Имена prefab-паков (vmap_c под maps/prefabs); они не считаются основными картами.
     [JsonPropertyName("prefabs")] public List<string> Prefabs { get; set; } = new();
 
-    // Когда метаданные запрашивались у Steam (unix-секунды); 0 — ещё не запрашивались.
+    // Когда метаданные запрашивались у Steam (unix-секунды); 0 - ещё не запрашивались.
     [JsonPropertyName("fetched_at")] public long FetchedAt { get; set; }
 
     // Текст проблемы с картой (например, Steam API не вернул данные), обычно пустой.
     [JsonPropertyName("problem")] public string Problem { get; set; } = "";
 
-    // Отметка «избранное».
+    // Отметка "избранное".
     [JsonPropertyName("favorite")] public bool Favorite { get; set; }
 
     // ---- Локальное состояние: в maps.json не пишется, живёт в local_scan.json ----
@@ -98,9 +98,61 @@ public sealed class MapInfo
     // Пояснения сканера VPK о пропущенных/нечитаемых вложениях.
     [JsonPropertyName("vpk_skipped")] public List<string> VpkSkipped { get; set; } = new();
 
+    // Ошибки чтения файлов карты (нет прав, файл занят, повреждён): показываются в карточке.
+    [JsonPropertyName("scan_errors")] public List<string> ScanErrors { get; set; } = new();
+
     // Запись текущего облачного каталога для этой карты; в maps.json не сериализуется,
     // а восстанавливается из cloud.json при загрузке состояния.
     [JsonIgnore] public CloudEntry? Cloud { get; set; }
+
+    // ---- Source 1 / Source 2 и единый файл сведений о карте ----
+
+    // Игра карты: css, csgo или cs2. Пустое значение у старых записей трактуется как cs2.
+    [JsonPropertyName("game")] public string Game { get; set; } = "";
+
+    // Способ размещения: workshop (папка Steam), core-bsp, core-vpk, bsp-file, vpk-file.
+    [JsonPropertyName("local_kind")] public string LocalKind { get; set; } = "";
+
+    // Абсолютный путь к папке или файлу установленной карты.
+    [JsonPropertyName("local_path")] public string LocalPath { get; set; } = "";
+
+    // Исходный ID без префикса игры: номер Workshop или имя файла карты.
+    [JsonPropertyName("raw_id")] public string RawId { get; set; } = "";
+
+    // true для штатных карт, установленных вместе с игрой: их нельзя удалять из менеджера.
+    [JsonPropertyName("builtin")] public bool Builtin { get; set; }
+
+    // Версия полного документа niceslop_info_<id>; 0 у старых записей.
+    [JsonPropertyName("info_version")] public int InfoVersion { get; set; }
+
+    // Запись существует только как niceslop_info_<id>, без дублирования в старых cache/*.json.
+    [JsonIgnore] public bool InfoBacked { get; set; }
+
+    // Ошибка чтения или записи niceslop_info_<id>; в JSON не попадает, живёт до следующего скана.
+    [JsonIgnore] public string InfoError { get; set; } = "";
+
+    // ---- Метаданные скачанного архива/карты. Раньше они писались маркером рядом с картой, ----
+    // ---- теперь хранятся только в niceslop_info_<id> профиля NiceSlop.                  ----
+
+    // Версия скачанной карты (version_ts старого маркера): из неё берётся локальная дата.
+    [JsonPropertyName("version_ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? VersionTs { get; set; }
+
+    // Когда карта была скачана и установлена (unix-секунды).
+    [JsonPropertyName("downloaded_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? DownloadedAt { get; set; }
+
+    // Имя архива-источника; для SteamCMD-загрузки пусто.
+    [JsonPropertyName("archive"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Archive { get; set; }
+
+    // Исходный URL или способ загрузки (source старого маркера).
+    [JsonPropertyName("source"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceUrl { get; set; }
+
+    // Способ загрузки (method старого маркера), например steamcmd-anonymous.
+    [JsonPropertyName("method"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Method { get; set; }
 }
 
 /// <summary>
@@ -113,13 +165,16 @@ public sealed class CloudEntry
     // Источник: "yandex", "web" или "steam".
     [JsonPropertyName("source")] public string Source { get; set; } = "";
 
+    // Игра для веб-каталога: css, csgo или cs2 (пустое значение = cs2 для старых каталогов).
+    [JsonPropertyName("game"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Game { get; set; }
+
     // Путь на Яндекс.Диске (для скачивания через API); у web/steam пустой.
     [JsonPropertyName("path")] public string Path { get; set; } = "";
 
     // URL: ссылка на zip (yandex/web), ссылка на коллекцию (steam) или ссылка на папку Яндекса.
     [JsonPropertyName("url")] public string Url { get; set; } = "";
 
-    // Имя файла/архива; для коллекции Steam — название карты.
+    // Имя файла/архива; для коллекции Steam - название карты.
     [JsonPropertyName("name")] public string Name { get; set; } = "";
 
     // Размер файла в байтах (0, если неизвестен).
@@ -146,7 +201,7 @@ public sealed class CloudEntry
 /// <summary>
 /// Результат сканирования одной папки карты (кэш local_scan.json и возврат Core.InspectFolder).
 /// Содержит отпечаток папки для повторного использования, данные VPK и сведения о локальной версии.
-/// Поле Reused — только для UI, в JSON не пишется.
+/// Поле Reused - только для UI, в JSON не пишется.
 /// </summary>
 public sealed class LocalRecord
 {
@@ -186,6 +241,10 @@ public sealed class LocalRecord
     // Локальная версия (unix-секунды) или null.
     [JsonPropertyName("local_ts")] public long? LocalTs { get; set; }
 
+    // Версия из маркера загрузки (version_ts), если карта скачана приложением.
+    [JsonPropertyName("version_ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? VersionTs { get; set; }
+
     // Источник локальной версии.
     [JsonPropertyName("local_src")] public string LocalSrc { get; set; } = "";
 
@@ -201,8 +260,62 @@ public sealed class LocalRecord
     // Пояснения сканера VPK.
     [JsonPropertyName("vpk_skipped")] public List<string> VpkSkipped { get; set; } = new();
 
-    // Признак «результат взят из кэша без пересканирования»; не сохраняется.
+    // Настоящие ошибки чтения папки или VPK (в отличие от информационных пропусков).
+    [JsonPropertyName("scan_errors")] public List<string> ScanErrors { get; set; } = new();
+
+    // Признак "результат взят из кэша без пересканирования"; не сохраняется.
     [JsonIgnore] public bool Reused { get; set; }
+}
+
+/// <summary>
+/// Кэш тяжёлой проверки VPK в личной папке: ключ - путь в нижнем регистре, отпечаток - размер и mtime.
+/// Неизменившийся многогигабайтный архив не открывается и не разбирается повторно.
+/// </summary>
+public sealed class VpkProbeCache
+{
+    // Полный путь файла в каноническом виде.
+    [JsonPropertyName("path")] public string Path { get; set; } = "";
+
+    // Размер файла в байтах.
+    [JsonPropertyName("length")] public long Length { get; set; }
+
+    // Время изменения в тиках UTC.
+    [JsonPropertyName("mtime")] public long MtimeTicks { get; set; }
+
+    // true - внутри найдена играбельная карта CS2.
+    [JsonPropertyName("valid")] public bool Valid { get; set; }
+
+    // Основное внутреннее имя карты.
+    [JsonPropertyName("primary")] public string Primary { get; set; } = "";
+
+    // Все найденные внутренние имена.
+    [JsonPropertyName("names")] public List<string> Names { get; set; } = new();
+
+    // Причина ошибки чтения; пусто, если файл просто не является картой CS2.
+    [JsonPropertyName("error")] public string Error { get; set; } = "";
+}
+
+/// <summary>Часть единого индекса: локальный кэш сканирования Workshop (root и записи по pid).</summary>
+public sealed class IndexLocalScan
+{
+    [JsonPropertyName("root")] public string Root { get; set; } = "";
+    [JsonPropertyName("items")] public Dictionary<string, LocalRecord> Items { get; set; } = new(StringComparer.Ordinal);
+}
+
+/// <summary>
+/// Единый индекс приложения index.json: данные, не привязанные к одной карте (авторы,
+/// профили, каталоги источников, локальный кэш Workshop и кэш проверки VPK).
+/// Все сведения о самих картах живут в maps/niceslop_info_&lt;id&gt;.
+/// </summary>
+public sealed class AppIndex
+{
+    [JsonPropertyName("version")] public int Version { get; set; } = 1;
+    [JsonPropertyName("people")] public Dictionary<string, PersonEntry> People { get; set; } = new(StringComparer.Ordinal);
+    [JsonPropertyName("profiles")] public Dictionary<string, string> Profiles { get; set; } = new(StringComparer.Ordinal);
+    [JsonPropertyName("cloud")] public Dictionary<string, CloudEntry> Cloud { get; set; } = new(StringComparer.Ordinal);
+    [JsonPropertyName("source_catalogs")] public Dictionary<string, Dictionary<string, CloudEntry>> SourceCatalogs { get; set; } = new(StringComparer.Ordinal);
+    [JsonPropertyName("local_scan")] public IndexLocalScan LocalScan { get; set; } = new();
+    [JsonPropertyName("vpk_probes")] public Dictionary<string, VpkProbeCache> VpkProbes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>
@@ -258,6 +371,12 @@ public sealed class AppState
     // Нормализованный корень, для которого собран LocalCache (обычно workshop_path).
     public string LocalRoot { get; set; } = "";
 
+    // Кэш тяжёлой проверки VPK по пути, размеру и mtime.
+    public Dictionary<string, VpkProbeCache> VpkProbes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // Ошибки чтения профиля или миграции; показываются в журнале и статусе при запуске.
+    [System.Text.Json.Serialization.JsonIgnore] public List<string> LoadIssues { get; set; } = new();
+
     /// <summary>
     /// Снимок состояния для Storage.SaveSnapshot. Ссылки на словари остаются живыми,
     /// а сам SaveSnapshot сериализует карты только по полям META_KEYS.
@@ -274,37 +393,41 @@ public sealed class AppState
             SourceCatalogs = SourceCatalogs,
             LocalCache = LocalCache,
             LocalRoot = LocalRoot,
+            VpkProbes = VpkProbes,
         };
     }
 }
 
 /// <summary>
 /// Снимок для фонового сохранения. В отличие от AppState поля-словари могут быть null
-/// (тогда они сохраняются как пустые); Config == null означает «не перезаписывать settings.json».
+/// (тогда они сохраняются как пустые); Config == null означает "не перезаписывать settings.json".
 /// </summary>
 public sealed class StateSnapshot
 {
-    // Настройки; null — не писать settings.json.
+    // Настройки; null - не писать settings.json.
     public AppConfig? Config { get; set; }
 
-    // Карты; null — пустой объект.
+    // Карты; null - пустой объект.
     public Dictionary<string, MapInfo>? Maps { get; set; }
 
-    // Авторы; null — пустой объект.
+    // Авторы; null - пустой объект.
     public Dictionary<string, PersonEntry>? People { get; set; }
 
-    // Профили; null — пустой объект.
+    // Профили; null - пустой объект.
     public Dictionary<string, string>? Profiles { get; set; }
 
-    // Облачный каталог; null — пустой объект.
+    // Облачный каталог; null - пустой объект.
     public Dictionary<string, CloudEntry>? Cloud { get; set; }
 
-    // Каталоги по источникам; null — пустой объект.
+    // Каталоги по источникам; null - пустой объект.
     public Dictionary<string, Dictionary<string, CloudEntry>>? SourceCatalogs { get; set; }
 
-    // Локальный кэш; null — пустой объект.
+    // Локальный кэш; null - пустой объект.
     public Dictionary<string, LocalRecord>? LocalCache { get; set; }
 
     // Корень локального кэша.
     public string LocalRoot { get; set; } = "";
+
+    // Кэш тяжёлой проверки VPK.
+    public Dictionary<string, VpkProbeCache>? VpkProbes { get; set; }
 }

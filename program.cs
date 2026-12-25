@@ -46,7 +46,7 @@ internal static class Program
             // Та же причина: недоступна временная папка для манифеста стилей.
         }
         Application.SetCompatibleTextRenderingDefault(false);
-        // Базовый шрифт приложения — обычный Segoe UI 9pt (Normal/400), как в
+        // Базовый шрифт приложения - обычный Segoe UI 9pt (Normal/400), как в
         // прежнем дизайне. GDI-текст WinForms рисуется с ClearType, поэтому
         // буквы остаются тонкими и чёткими, без утолщения жирными начертаниями.
         try
