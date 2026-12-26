@@ -200,7 +200,7 @@ public sealed class AppConfig
     public string WorkshopPath { get; set; } = "";        // "workshop_path"
     public string YandexUrl { get; set; } = "";           // "yandex_url"
     public string CollectionUrl { get; set; } = "";       // "collection_url"
-    public string SourceMode { get; set; } = "yandex";    // "source_mode": yandex|web|collection
+public string SourceMode { get; set; } = "yandex";    // устаревшее поле для совместимости: в v1.1.6 источник больше не выбирают, все поля работают независимо
     public string WebCatalogUrl { get; set; } = "";       // "web_catalog_url"
     public string Language { get; set; } = "ru";          // "language"
     public string ModeFilter { get; set; } = "ALL";       // "mode_filter": ALL|ZE|ZM|MG|OTHER
@@ -757,13 +757,13 @@ public sealed class RuntimePaths
     public string TempDownloads { get; }   // Base/temp_downloads
     public string Tools { get; }           // Base/tools
     public string Logs { get; }            // Base/logs
-    public string Icons { get; }           // Base/icons
     public string LegacyConfig { get; }    // Base/config.json (read-only fallback)
     public string Languages { get; }       // Base/languages
     public bool Custom { get; }            // true, если путь задан аргументом/переменной окружения
 
     // baseOverride (непустой) -> NICESLOP_HOME -> %LOCALAPPDATA%\NiceSlop.
-    // Создаёт cache, cache/images, temp_downloads, tools, logs, icons, languages.
+    // Создаёт cache, cache/images, temp_downloads, tools, logs, languages.
+    // Устаревшую пустую папку Base/icons удаляет: программа её не использует.
     public static RuntimePaths Discover(string? baseOverride = null);
 }
 
@@ -777,6 +777,7 @@ public sealed class DocumentSyncReport
     public List<string> Missing { get; set; }
     public List<string> Failed { get; set; }
     public List<string> Errors { get; set; }
+    public List<string> Preserved { get; set; } // пользовательские readme.md/credits.md не перезаписаны
 }
 
 public static class Storage
@@ -786,7 +787,8 @@ public static class Storage
     public static string? ExistingImagePath(RuntimePaths paths, string pid); // images, затем cache/<pid>.img; null если нет
 
     // Встроенные ресурсы NiceSlop.readme.md / .credits.md / .license -> <Base>/readme.md и т.д.
-    // Пишет только при отличии байтов, атомарно (tmp + replace); отсутствующий ресурс не удаляет старый файл.
+    // Отсутствующий файл создаётся, сгенерированный прошлой версией - обновляется атомарно.
+    // Файл с пользовательским содержимым не затирается: имя попадает в Preserved.
     // sourceRoot != null - брать файлы из этой папки (для тестов/отладки) вместо ресурсов.
     public static DocumentSyncReport SyncDocuments(RuntimePaths paths, Action<string>? log = null, string? sourceRoot = null);
 

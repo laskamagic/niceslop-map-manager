@@ -24,7 +24,6 @@ public sealed class SettingsForm : Form
     private readonly FlowLayoutPanel _flow;
     private readonly DarkScrollPanel _host;
     private DarkComboBox _langCombo = null!;
-    private DarkComboBox _sourceCombo = null!;
     private DarkListBox _pathsList = null!;
     private FlatButton _removePathButton = null!;
     private FlatButton _openRootButton = null!;
@@ -33,8 +32,10 @@ public sealed class SettingsForm : Form
     private SearchBox _collectionBox = null!;
     private CheckBox _allowCheck = null!;
     private CheckBox _authorsCheck = null!;
-    private Label _cloudLabel = null!;
     private Label _pauseLabel = null!;
+    // Подпись состояния стоит под каждым полем ссылки отдельно.
+    private readonly Dictionary<string, Label> _sourceStatusLabels = new(StringComparer.Ordinal);
+    private readonly ToolTip _sourceTips = new();
     private readonly System.Windows.Forms.Timer _timer;
     private bool _suppress;
     private bool _firstLayoutDone;
@@ -85,7 +86,11 @@ public sealed class SettingsForm : Form
             _timer.Stop();
             _main.OnSettingsClosed(this);
         };
-        FormClosed += (_, _) => _timer.Dispose();
+        FormClosed += (_, _) =>
+        {
+            _timer.Dispose();
+            _sourceTips.Dispose();
+        };
     }
 
     /// <summary>
@@ -313,7 +318,9 @@ public sealed class SettingsForm : Form
         var addFolder = new FlatButton(_main.Tr("path_add_btn")) { AutoSize = true };
         addFolder.Click += (_, _) => _main.ChoosePath();
         pathPanel.Controls.Add(addFolder);
-        _removePathButton = new FlatButton(_main.Tr("path_remove_btn"), FlatButtonKind.Normal) { AutoSize = true };
+        // "Удалить" в папках поиска карт - такая же красная опасная кнопка,
+        // как остальные кнопки удаления в программе.
+        _removePathButton = new FlatButton(_main.Tr("path_remove_btn"), FlatButtonKind.Danger) { AutoSize = true };
         _removePathButton.Click += (_, _) =>
         {
             int index = _pathsList.SelectedIndex;
@@ -349,26 +356,8 @@ public sealed class SettingsForm : Form
         // -------------------------- источники карт ----------------------------
         var sourcePanel = Section("section_source");
         y = ContentTop(sourcePanel);
-        var sourceLabel = Plain(sourcePanel, _main.Tr("source"), PadX, y + 8);
-        // Поле выбора начинается правее подписи с заметным зазором, чтобы
-        // текст "Способ скачивания:" не сливался с самим списком.
-        _sourceCombo = new DarkComboBox { Width = 320, Height = 30 };
-        _sourceCombo.Items.Add(_main.SourceLabel("yandex"));
-        _sourceCombo.Items.Add(_main.SourceLabel("web"));
-        _sourceCombo.Items.Add(_main.SourceLabel("collection"));
-        _sourceCombo.SelectedIndex = _main.Cfg.SourceMode switch { "web" => 1, "collection" => 2, _ => 0 };
-        _sourceCombo.SelectedIndexChanged += (_, _) =>
-        {
-            if (_suppress || _sourceCombo.SelectedIndex < 0)
-            {
-                return;
-            }
-            string mode = _sourceCombo.SelectedIndex switch { 1 => "web", 2 => "collection", _ => "yandex" };
-            _main.SetSourceMode(mode);
-        };
-        _sourceCombo.Location = new Point(sourceLabel.Right + 14, y + 2);
-        sourcePanel.Controls.Add(_sourceCombo);
-        y += 35 + Gap;
+        // Выбора одного способа скачивания больше нет: все источники показаны
+        // рядом и работают независимо, у каждого поля своя подпись состояния.
         var sourceNote = Wrapped(sourcePanel, _main.Tr("source_note"), PadX, y, contentWidth, sub: true, size: 9f);
         y = sourceNote.Bottom + Gap;
 
@@ -421,9 +410,11 @@ public sealed class SettingsForm : Form
                     _main.Cfg.YandexUrl = field.Text.Trim();
                 }
                 _main.MarkConfigDirty();
+                _main.SourceUrlEdited(sourceCode);
                 // Список подключённых источников в левой панели зависит от
                 // заполненных ссылок, поэтому обновляем его сразу.
                 _main.NotifySourcesChanged();
+                RefreshSourceStatuses();
             };
             sourcePanel.Controls.Add(field);
             load.Location = new Point(field.Right + Gap, y);
@@ -443,7 +434,13 @@ public sealed class SettingsForm : Form
                 }
             };
             sourcePanel.Controls.Add(load);
-            y += ButtonHeight + Gap;
+            y += ButtonHeight + 3;
+            // Состояние именно этого источника: загрузка, ошибка или сколько карт загружено.
+            var status = Wrapped(sourcePanel, _main.SourceStatusText(sourceCode), PadX, y, contentWidth,
+                sub: false, fg: _main.SourceStatusColor(sourceCode), size: 8.5f);
+            _sourceStatusLabels[sourceCode] = status;
+            _sourceTips.SetToolTip(status, _main.SourceStatusText(sourceCode));
+            y = status.Bottom + Gap;
             return field;
         }
 
@@ -451,8 +448,6 @@ public sealed class SettingsForm : Form
         AddSourceField("source_web", "web_desc", _main.Cfg.WebCatalogUrl, "web");
         AddSourceField("collection_short", "collection_desc", _main.Cfg.CollectionUrl, "collection");
 
-        _cloudLabel = Plain(sourcePanel, _main.CloudStatusText(), PadX, y, sub: true, size: 9f);
-        y = _cloudLabel.Bottom + Gap;
         var updateAll = new FlatButton(_main.Tr("update_all")) { AutoSize = true, Location = new Point(PadX, y) };
         updateAll.Click += (_, _) => _main.UpdateAll();
         sourcePanel.Controls.Add(updateAll);
@@ -541,7 +536,7 @@ public sealed class SettingsForm : Form
 
         _suppress = false;
         RefreshPaths();
-        SyncSourceCombo();
+        RefreshSourceStatuses();
     }
 
     /// <summary>Обновляет многострочный список известных папок 730 без ложного выбора.</summary>
@@ -571,39 +566,47 @@ public sealed class SettingsForm : Form
         if (_openRootButton is not null && !_openRootButton.IsDisposed) _openRootButton.Enabled = index >= 0;
     }
 
-    /// <summary>Синхронизирует выпадающий список способа скачивания с настройками.</summary>
-    public void SyncSourceCombo()
-    {
-        if (_sourceCombo is null || _sourceCombo.IsDisposed)
-        {
-            return;
-        }
-        _suppress = true;
-        _sourceCombo.SelectedIndex = _main.Cfg.SourceMode switch { "web" => 1, "collection" => 2, _ => 0 };
-        _suppress = false;
-    }
-
-    /// <summary>Обновляет подпись состояния источника и паузы Steam по таймеру.</summary>
+    /// <summary>Обновляет подписи состояния под каждым полем ссылки и паузу Steam.</summary>
     private void UpdateDynamicLabels()
     {
         if (IsDisposed)
         {
             return;
         }
-        if (_cloudLabel is not null && !_cloudLabel.IsDisposed)
-        {
-            string text = _main.CloudStatusText();
-            if (_cloudLabel.Text != text)
-            {
-                _cloudLabel.Text = text;
-            }
-        }
+        RefreshSourceStatuses();
         if (_pauseLabel is not null && !_pauseLabel.IsDisposed)
         {
             string pause = _main.PauseText();
             if (_pauseLabel.Text != pause)
             {
                 _pauseLabel.Text = pause;
+            }
+        }
+    }
+
+    /// <summary>Точечно обновляет состояние каждого источника, не перестраивая окно настроек.</summary>
+    public void RefreshSourceStatuses()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+        foreach (var (code, label) in _sourceStatusLabels)
+        {
+            if (label.IsDisposed)
+            {
+                continue;
+            }
+            string text = _main.SourceStatusText(code);
+            var color = _main.SourceStatusColor(code);
+            if (label.Text != text)
+            {
+                label.Text = text;
+                _sourceTips.SetToolTip(label, text);
+            }
+            if (label.ForeColor != color)
+            {
+                label.ForeColor = color;
             }
         }
     }

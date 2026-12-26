@@ -9,9 +9,20 @@
     <RootNamespace>NiceSlop.EmojiRender</RootNamespace>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
+    <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
     <!-- Цветные эмодзи: векторные слои Segoe UI Emoji (COLR/CPAL) через WPF-геометрию. -->
     <PackageReference Include="Emoji.Wpf" Version="0.3.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <!--
+      Предрасчитанные цветные флаги (258 стран и регионов) в формате
+      "FLAG", мастер-размер 40, gzip. Раньше флаги строились BAML-ресурсами
+      Emoji.Wpf, для которых требовался весь PresentationFramework (~8 МБ
+      в exe и около 130 МБ рабочих страниц). Теперь флаги рисуются из
+      компактного встроенного атласа без загрузки этого фреймворка.
+    -->
+    <EmbeddedResource Include="flags.dat.gz" LogicalName="NiceSlop.EmojiRender.flags.dat.gz" />
   </ItemGroup>
 </Project>

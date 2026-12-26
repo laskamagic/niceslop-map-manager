@@ -106,9 +106,6 @@ public sealed class MapDetailsForm : Form
         return label;
     }
 
-    /// <summary>Продвигает общее слайдшоу: обложка, кадры и радар сменяют друг друга автоматически.</summary>
-    public void AdvanceMediaShow() => _mediaView.AdvanceSlideshow();
-
     /// <summary>Перечитывает данные карты из главного окна и перестраивает содержимое.</summary>
     public void RefreshFromMain()
     {

@@ -28,10 +28,25 @@ public sealed partial class MainForm : Form
     private readonly HashSet<string> _peopleInflight = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _imgInflight = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (Image Image, long Mtime)> _thumbCache = new();
+    private long _thumbCacheBytes;
     // Медиа для всех представлений: обложка, встроенные кадры и радар в фоне читаются один раз.
     private readonly Dictionary<string, LocalMapMedia> _embeddedMedia = new(StringComparer.Ordinal);
     private readonly HashSet<string> _mediaLoading = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Bitmap> _mediaRenderCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _mediaRenderCost = new(StringComparer.Ordinal);
+    private long _mediaRenderBytes;
+    // Фоновые задачи отрисовки кадров: ключ включает эпоху сброса кэша.
+    private readonly HashSet<string> _mediaPreparing = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _renderGate = new(2, 2);
+    private int _mediaEpoch;
+    // Пока пользователь тянет рамку, новые растры не готовятся: показываем
+    // масштабированный кэш, а финальный размер отрисуем после паузы.
+    private long _lastResizeTick;
+    private bool _resizeRenderPending;
+    private const int ResizeSettleMs = 180;
+    // Пределы кэшей растров: при превышении старые ссылки отпускаются сборщику мусора.
+    private const long ThumbCacheBudgetBytes = 48L * 1024 * 1024;
+    private const long MediaRenderBudgetBytes = 48L * 1024 * 1024;
     private readonly SemaphoreSlim _mediaGate = new(2, 2);
     private int _mediaTick;
     private readonly SemaphoreSlim _saveGate = new(1, 1);
@@ -61,8 +76,13 @@ public sealed partial class MainForm : Form
     private string? _activePid;
     private int _batchCurrent;
     private int _batchTotal;
-    private bool _cloudInflight;
     private int _cloudGen;
+    // Независимое состояние каждого подключённого источника: загрузка, ошибка,
+    // URL успешно прочитанного каталога. Раньше состояние было одно на все поля.
+    private readonly HashSet<string> _catalogLoading = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _catalogErrors = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _catalogLoadedUrls = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _catalogGeneration = new(StringComparer.Ordinal);
     private int _scanGen;
     private int _gameScanGen;
     private int _pathsGen;
@@ -116,6 +136,13 @@ public sealed partial class MainForm : Form
     private string _countsText = "";
     private Label _statusLabel = null!;
     private FlowLayoutPanel _pageControls = null!;
+    // Постоянные кнопки пагинации: создаются один раз и только меняют подписи,
+    // активное состояние и видимость. Раньше они пересоздавались при каждом
+    // обновлении кадров, из-за чего номера страниц мигали.
+    private FlatButton? _pagePrevButton;
+    private FlatButton? _pageNextButton;
+    private readonly List<FlatButton> _pageNumberButtons = new();
+    private Label? _pageInfoLabel;
     private System.Windows.Forms.Timer _searchTimer = null!;
     private System.Windows.Forms.Timer _saveTimer = null!;
     private System.Windows.Forms.Timer _clockTimer = null!;
@@ -239,10 +266,19 @@ public sealed partial class MainForm : Form
 
         // Часы обновляют подсказку о паузе Steam и подпись состояния.
         _clockTimer = new System.Windows.Forms.Timer { Interval = 250 };
-        _clockTimer.Tick += (_, _) => UpdatePauseLabel();
-        // Медиа-слайдшоу: обложка, кадры и радар сменяют друг друга во всех представлениях.
-        _mediaTimer = new System.Windows.Forms.Timer { Interval = 3500 };
+        _clockTimer.Tick += (_, _) =>
+        {
+            UpdatePauseLabel();
+            PumpResizeRender();
+        };
+        // Медиа-слайдшоу списка и карточек: каждое изображение держится 6 секунд.
+        _mediaTimer = new System.Windows.Forms.Timer { Interval = MediaRotationIntervalMs };
         _mediaTimer.Tick += (_, _) => AdvanceMediaShow();
+        Resize += (_, _) =>
+        {
+            _lastResizeTick = Environment.TickCount64;
+            _resizeRenderPending = true;
+        };
 
         BuildUi();
         _clockTimer.Start();
@@ -256,11 +292,17 @@ public sealed partial class MainForm : Form
                 WindowState = FormWindowState.Maximized;
             }
             Startup();
+            // Заранее создаём скрытое окно журнала, пока пользователь занят списком:
+            // тогда первый клик по "Журнал" не оплачивает JIT и создание handle.
+            BeginInvoke(new Action(PrewarmLogWindow));
         };
         FormClosing += OnFormClosing;
     }
 
     // ============================== вспомогательные методы ==================
+
+    // Пауза показа одного кадра в общем слайдшоу (миллисекунды).
+    private const int MediaRotationIntervalMs = 6000;
 
     /// <summary>Перевод строки интерфейса с подстановкой именованных аргументов.</summary>
     internal string Tr(string key, params (string Key, object? Value)[] args)
@@ -541,6 +583,10 @@ public sealed partial class MainForm : Form
         }
         _detailWindows.Clear();
         ResetGroupPanelCache();
+        _pagePrevButton = null;
+        _pageNextButton = null;
+        _pageInfoLabel = null;
+        _pageNumberButtons.Clear();
         _detailSig = "";
         _detailDirty = true;
         _detailPidShown = "";
@@ -716,8 +762,9 @@ public sealed partial class MainForm : Form
             Dock = DockStyle.Fill,
             ThumbnailProvider = GetDisplayImage,
             BrandText = "NICESLOP: MAP MANAGER",
-            NoPreviewText = "no preview",
+            NoPreviewText = Tr("no_preview"),
             DetailsText = Tr("details"),
+            AccessibleName = Tr("a11y_map_list"),
         };
         _mapView.SelectionChanged += SelectPid;
         _mapView.DetailsRequested += pid => ShowMapDetails(pid);
@@ -943,6 +990,26 @@ public sealed partial class MainForm : Form
         ComposeCountsLabel();
     }
 
+    /// <summary>
+    /// После окончания перетаскивания рамки перерисовывает видимые кадры в новом
+    /// каноническом размере. Во время самой мышиной resize-серии тяжёлая
+    /// отрисовка не запускается, поэтому интерфейс остаётся отзывчивым.
+    /// </summary>
+    private void PumpResizeRender()
+    {
+        if (!_resizeRenderPending || _closing || IsDisposed)
+        {
+            return;
+        }
+        if (Environment.TickCount64 - _lastResizeTick < ResizeSettleMs)
+        {
+            return;
+        }
+        _resizeRenderPending = false;
+        _mapView?.RefreshMediaFrame();
+        RefreshDetailMedia();
+    }
+
     /// <summary>Собирает строку "Карт: … · … · на диске: …" вместе с паузой Steam.</summary>
     private void ComposeCountsLabel()
     {
@@ -1100,7 +1167,8 @@ public sealed partial class MainForm : Form
                     Log(Tr("log_help_close"));
                     break;
                 case "log":
-                    Log(Tr("log_log_close"));
+                    // Открытие и закрытие журнала не пишем: это лишние записи,
+                    // которые раньше ещё и тормозили само окно журнала.
                     break;
                 case "webhelp":
                     Log(Tr("log_web_help_close"));
@@ -1173,6 +1241,43 @@ public sealed partial class MainForm : Form
         if (ReferenceEquals(_logForm, form))
         {
             _logForm = null;
+            if (!_closing && !IsDisposed && Visible)
+            {
+                try
+                {
+                    BeginInvoke(new Action(PrewarmLogWindow));
+                }
+                catch
+                {
+                    // Главное окно уже закрывается - прогревать нечего.
+                }
+            }
+        }
+    }
+
+    /// <summary>Создаёт скрытый готовый журнал, чтобы ShowLog только показал уже готовое окно.</summary>
+    private void PrewarmLogWindow()
+    {
+        if (_closing || IsDisposed || _logForm is not null && !_logForm.IsDisposed)
+        {
+            return;
+        }
+        try
+        {
+            var form = new LogForm(this);
+            _logForm = form;
+            PrepareOwned(form, "log", 840, 480, rememberPosition: true);
+            _ = form.Handle;
+        }
+        catch (Exception)
+        {
+            // Прогрев не обязателен: при ошибке журнал откроется обычным путём.
+            if (_logForm is not null)
+            {
+                var failed = _logForm;
+                _logForm = null;
+                try { failed.Dispose(); } catch { }
+            }
         }
     }
 

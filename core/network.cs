@@ -709,7 +709,184 @@ public sealed class SteamAPI
     /// список; RateLimitError и отмена пробрасываются. Дубликаты по SteamID (или нижнему
     /// регистру ника) отбрасываются, порядок - как на странице.
     /// </summary>
+    /// <summary>
+    /// Читает список людей из блока "Created by" страницы Workshop. Раньше брались все
+    /// data-miniprofile страницы, включая комментаторов и чужие блоки, а автором считался
+    /// первый попавшийся. Теперь учитываются только официальные карточки creatorsBlock.
+    /// </summary>
     public async Task<List<SteamPerson>> PeopleAsync(string pid, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync("community", cancellationToken).ConfigureAwait(false);
+        try
+        {
+            using var timeout = WithTimeout(cancellationToken, 20);
+            var url = $"https://steamcommunity.com/sharedfiles/filedetails/?id={pid}&l=english";
+            using var response = await _session.GetAsync(url, timeout.Token).ConfigureAwait(false);
+            var text = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            if (IsRateLimited(response, text))
+            {
+                throw new RateLimitError(_gate.Trip());
+            }
+            _gate.Ok();
+            return ParsePeopleHtml(text);
+        }
+        catch (RateLimitError)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException)
+        {
+            // Страница недоступна - авторов не получили, но это не фатально.
+            return new List<SteamPerson>();
+        }
+    }
+
+    /// <summary>Выделяет содержимое div class="creatorsBlock" с учётом вложенных div.</summary>
+    internal static string? ExtractCreatorsBlock(string? html)
+    {
+        if (string.IsNullOrEmpty(html))
+        {
+            return null;
+        }
+        int marker = html.IndexOf("class=\"creatorsBlock\"", StringComparison.Ordinal);
+        if (marker < 0)
+        {
+            return null;
+        }
+        int start = html.LastIndexOf('<', marker);
+        if (start < 0)
+        {
+            return null;
+        }
+        int depth = 0;
+        foreach (Match tag in Regex.Matches(html[start..], @"<div\b[^>]*>|</div\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            if (tag.Value.StartsWith("</", StringComparison.Ordinal))
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return html.Substring(start, tag.Index + tag.Length);
+                }
+            }
+            else
+            {
+                depth++;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Разбирает только официальный блок создателей. Для каждого человека сохраняются
+    /// SteamID64 (по ссылке профиля либо по data-miniprofile) и ник из friendBlockContent.
+    /// </summary>
+    public static List<SteamPerson> ParsePeopleHtml(string? html)
+    {
+        var found = new List<SteamPerson>();
+        string? block = ExtractCreatorsBlock(html);
+        if (string.IsNullOrEmpty(block))
+        {
+            return found;
+        }
+        var openings = new List<(int Index, int Length, string Tag)>();
+        foreach (Match tag in Regex.Matches(block, @"<div\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            string value = tag.Value;
+            if (value.Contains("friendBlock", StringComparison.Ordinal) &&
+                Regex.IsMatch(value, @"data-miniprofile=""\d+""", RegexOptions.CultureInvariant))
+            {
+                openings.Add((tag.Index, tag.Length, value));
+            }
+        }
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (int index = 0; index < openings.Count; index++)
+        {
+            var current = openings[index];
+            int end = index + 1 < openings.Count ? openings[index + 1].Index : block.Length;
+            string chunk = block.Substring(current.Index, end - current.Index);
+            var accountMatch = Regex.Match(current.Tag, @"data-miniprofile=""(\d+)""", RegexOptions.CultureInvariant);
+            string steamId = "";
+            if (accountMatch.Success &&
+                long.TryParse(accountMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var account) &&
+                account > 0 && account < 4294967296L)
+            {
+                steamId = (76561197960265728L + account).ToString(CultureInfo.InvariantCulture);
+            }
+            var profile = Regex.Match(chunk, @"steamcommunity\.com/profiles/(\d+)", RegexOptions.CultureInvariant);
+            if (profile.Success)
+            {
+                steamId = profile.Groups[1].Value;
+            }
+            string name = "";
+            var nameMatch = Regex.Match(chunk, @"friendBlockContent""[^>]*>\s*([^<]{1,100}?)\s*(?:<br|<span|</div)", RegexOptions.Singleline | RegexOptions.CultureInvariant);
+            if (nameMatch.Success)
+            {
+                name = nameMatch.Groups[1].Value;
+            }
+            name = Regex.Replace(WebUtility.HtmlDecode(name), @"\s+", " ", RegexOptions.CultureInvariant).Trim();
+            if (name.Length == 0 || name.EnumerateRunes().Count() > 80)
+            {
+                continue;
+            }
+            string key = steamId.Length > 0 ? steamId : name.ToLowerInvariant();
+            if (seen.Add(key))
+            {
+                found.Add(new SteamPerson(steamId, name));
+            }
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// Главный автор - тот, кто записан в поле creator карточки Workshop (Steam API).
+    /// Остальные из блока "Created by" становятся соавторами; подписи-дубликаты убираются.
+    /// </summary>
+    public static (string Author, List<string> Coauthors) AssignAuthors(IReadOnlyList<SteamPerson>? people, string? creator)
+    {
+        var coauthors = new List<string>();
+        if (people is null || people.Count == 0)
+        {
+            return ("", coauthors);
+        }
+        int authorIndex = -1;
+        if (!string.IsNullOrEmpty(creator))
+        {
+            for (int index = 0; index < people.Count; index++)
+            {
+                if (people[index].SteamId.Length > 0 && people[index].SteamId == creator)
+                {
+                    authorIndex = index;
+                    break;
+                }
+            }
+        }
+        if (authorIndex < 0)
+        {
+            authorIndex = 0;
+        }
+        string author = people[authorIndex].Name;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { author };
+        for (int index = 0; index < people.Count; index++)
+        {
+            if (index == authorIndex)
+            {
+                continue;
+            }
+            string name = people[index].Name;
+            if (name.Length > 0 && seen.Add(name))
+            {
+                coauthors.Add(name);
+            }
+        }
+        return (author, coauthors);
+    }
+
+    private async Task<List<SteamPerson>> LegacyPeopleAsync(string pid, CancellationToken cancellationToken = default)
     {
         var found = new List<SteamPerson>();
         await _gate.WaitAsync("community", cancellationToken).ConfigureAwait(false);
@@ -873,8 +1050,8 @@ public sealed class Yandex
                 // 403/404 означают, что ссылка не публична или это не папка - повторять бессмысленно.
                 if (status is 403 or 404)
                 {
-                    throw new InvalidOperationException(
-                        "Ссылка не работает / link is not public. Проверь доступ “по ссылке” и что это папка.");
+                    // Код вместо текста: UI переведёт его на язык интерфейса.
+                    throw new InvalidOperationException("LINK_NOT_PUBLIC");
                 }
                 response.EnsureSuccessStatusCode();
                 var body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);

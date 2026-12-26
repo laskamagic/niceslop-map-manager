@@ -324,6 +324,12 @@ public sealed class AppIndex
 /// </summary>
 public sealed class PersonEntry
 {
+    // Версия разбора блока создателей. Старые записи без поля (0) считались
+    // автором по первому человеку на странице и должны быть перечитаны.
+    public const int CurrentSchema = 2;
+
+    [JsonPropertyName("schema"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int Schema { get; set; }
+
     // Ник автора карты.
     [JsonPropertyName("author")] public string Author { get; set; } = "";
 

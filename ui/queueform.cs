@@ -20,6 +20,7 @@ public sealed class QueueForm : Form
     private readonly Label _emptyLabel;
     private readonly FlatButton _clearButton;
     private readonly FlatButton _cancelButton;
+    private readonly FlatButton _byIdButton;
     private readonly Dictionary<int, RowView> _rows = new();
 
     /// <summary>Набор ссылок на элементы одной карточки очереди для точечного обновления.</summary>
@@ -76,6 +77,18 @@ public sealed class QueueForm : Form
             AutoSize = true,
         };
         _cancelButton.Click += (_, _) => main.CancelAllDownloads();
+        // Третья кнопка идёт сразу после отмены с тем же зазором 10 px, что и
+        // между "Очистить завершённые" и "Отменить загрузки".
+        _byIdButton = new FlatButton(main.Tr("queue_by_id_btn"))
+        {
+            Location = new Point(14 + _clearButton.PreferredSize.Width + 10 + _cancelButton.PreferredSize.Width + 10, 10),
+            AutoSize = true,
+        };
+        _byIdButton.Click += (_, _) =>
+        {
+            main.DownloadByIdViaSteamCmd();
+            RefreshQueue();
+        };
         var close = new FlatButton(main.Tr("close"), FlatButtonKind.Accent)
         {
             Size = new Size(100, 34),
@@ -83,7 +96,7 @@ public sealed class QueueForm : Form
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
         };
         close.Click += (_, _) => Close();
-        footer.Controls.AddRange(new Control[] { _clearButton, _cancelButton, close });
+        footer.Controls.AddRange(new Control[] { _clearButton, _cancelButton, _byIdButton, close });
         footer.Resize += (_, _) =>
         {
             close.Left = Math.Max(0, footer.ClientSize.Width - close.Width - 14);

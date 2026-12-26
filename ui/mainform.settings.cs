@@ -8,23 +8,6 @@ namespace NiceSlop.UI;
 /// </summary>
 public sealed partial class MainForm
 {
-    /// <summary>Устанавливает выбранный способ скачивания и запоминает его.</summary>
-    internal void SetSourceMode(string source)
-    {
-        if (source is not ("yandex" or "web" or "collection"))
-        {
-            return;
-        }
-        bool changed = source != _state.Config.SourceMode;
-        _state.Config.SourceMode = source;
-        MarkConfigDirty();
-        _settingsForm?.SyncSourceCombo();
-        if (changed)
-        {
-            Log(Tr("log_source_changed", ("source", SourceLabel(source))));
-        }
-    }
-
     /// <summary>Включает или выключает запросы к официальному Steam API.</summary>
     internal void SetAllowSteamApi(bool value)
     {

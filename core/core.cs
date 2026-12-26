@@ -543,7 +543,12 @@ public static class Core
         }
         var ws = m.WsUpdated;
         var loc = m.LocalTs;
-        var downloaded = m.DlWsTs;
+        string sourceKind = (m.DownloadSource ?? "").Trim().ToLowerInvariant();
+        // Для архива из Яндекс.Диска или веб-каталога отметка dl_ws_ts ненадёжна:
+        // раньше туда попадала дата последнего обновления Workshop, а не дата
+        // скачанного архива. Так старый архив ошибочно считался актуальным.
+        bool archiveDownload = sourceKind is "yandex" or "web";
+        var downloaded = archiveDownload ? null : m.DlWsTs;
         // Если дата Workshop неизвестна, считаем установленную карту актуальной.
         if (ws is null || ws.Value == 0)
         {
@@ -557,6 +562,17 @@ public static class Core
         if (loc.HasValue && loc.Value >= ws.Value - 60)
         {
             return "ok";
+        }
+        if (archiveDownload)
+        {
+            // У скачанного архива есть собственная дата версии. Сравниваем её с
+            // датой Workshop до проверки размеров: старая и новая сборки могут
+            // отличаться всего на сотню килобайт и попадать в допуск 0,5 %.
+            long archiveStamp = Math.Max(m.VersionTs ?? 0, m.LocalTs ?? 0);
+            if (archiveStamp > 0)
+            {
+                return archiveStamp >= ws.Value - 60 ? "ok" : "update";
+            }
         }
         // Иначе сравниваем размеры VPK и Workshop в пределах допуска.
         var wsSize = m.WsSize;
@@ -2484,8 +2500,11 @@ public static class Core
             m.VersionTs = record.VersionTs;
         }
         m.LocalSrc = record.LocalSrc ?? "";
-        m.DlWsTs = record.DlWsTs;
         m.DownloadSource = record.DownloadSource ?? "";
+        string sourceKind = m.DownloadSource.Trim().ToLowerInvariant();
+        // Дата Workshop относится к SteamCMD-загрузке. Для архивов Yandex/web
+        // сохранённое старое значение dl_ws_ts могло быть выставлено ошибочно.
+        m.DlWsTs = sourceKind is "yandex" or "web" ? null : record.DlWsTs;
         m.LocalSize = record.Size;
         m.VpkSize = record.VpkSize;
         if (!string.IsNullOrEmpty(record.MapName))

@@ -26,6 +26,27 @@ public static class InputDialog
     // центрируются по вертикали, а слева появляется нормальный внутренний отступ.
     private const int EmSetRectNp = 0x00B4;
 
+    // Компактная ширина окна новой группы: примерно вдвое уже обычного диалога
+    // и рассчитана на имя до 20 символов вместе с кнопкой эмодзи в поле ввода.
+    internal const int CompactGroupClientWidth = 250;
+    internal const int RegularClientWidth = 440;
+
+    // Десять готовых эмодзи для кнопки в поле ввода новой группы. Остальные
+    // пользователь может ввести сам: RichEdit принимает любые символы Unicode.
+    internal static readonly string[] SuggestedEmoji =
+    {
+        "\U0001F525",             // 🔥 огонь
+        "\U0001F60D",             // 😍 влюблённое лицо
+        "\u2764\uFE0F",           // ❤️ сердце
+        "\U0001F440",             // 👀 глаза
+        "\U0001F44D",             // 👍 лайк
+        "\U0001F480",             // 💀 череп
+        "\U0001F921",             // 🤡 клоун
+        "\U0001F4A9",             // 💩 какашка
+        "\U0001F384",             // 🎄 ёлка
+        "\u2728",                 // ✨ искры
+    };
+
     private static void CenterRichEditText(RichTextBox box)
     {
         if (!box.IsHandleCreated || box.ClientSize.Width <= 24 || box.ClientSize.Height <= 4)
@@ -48,11 +69,12 @@ public static class InputDialog
 
     /// <summary>Запрашивает строку у пользователя. Возвращает null, если ввод отменён.</summary>
     public static string? Prompt(IWin32Window owner, string title, string prompt, string initial,
-        string okText = "OK", string cancelText = "Отмена", int maxLength = 0, string counterTemplate = "")
+        string okText = "OK", string cancelText = "Отмена", int maxLength = 0, string counterTemplate = "",
+        bool compact = false, bool emojiPicker = false, string emojiLabel = "Эмодзи")
     {
-        const int clientWidth = 440;
+        int clientWidth = compact ? CompactGroupClientWidth : RegularClientWidth;
         const int pad = 18;
-        const int fieldsWidth = clientWidth - pad * 2;
+        int fieldsWidth = clientWidth - pad * 2;
         using var form = new Form
         {
             Text = title,
@@ -93,7 +115,7 @@ public static class InputDialog
             BackColor = Theme.BtnHi,
             Padding = new Padding(1),
         };
-        var box = new RichTextBox
+        var box = new EmojiRichTextBox
         {
             Text = initial,
             Dock = DockStyle.Fill,
@@ -113,7 +135,6 @@ public static class InputDialog
         };
         box.HandleCreated += (_, _) => CenterRichEditText(box);
         box.Resize += (_, _) => CenterRichEditText(box);
-        boxHost.Controls.Add(box);
         box.GotFocus += (_, _) => boxHost.BackColor = Theme.Accent;
         box.LostFocus += (_, _) => boxHost.BackColor = Theme.BtnHi;
         box.KeyDown += (_, e) =>
@@ -132,6 +153,82 @@ public static class InputDialog
                 form.DialogResult = DialogResult.Cancel;
                 form.Close();
             }
+        };
+
+        // Кнопка эмодзи стоит справа внутри поля ввода: RichEdit занимает
+        // оставшуюся ширину, а всплывающая панель предлагает 10 готовых значков.
+        EmojiPickerPopup? emojiPopup = null;
+        ToolTip? emojiTip = null;
+        if (emojiPicker)
+        {
+            var emojiButton = new FlatButton("\U0001F60A", FlatButtonKind.Small)
+            {
+                ColorEmoji = true,
+                AutoSize = false,
+                Size = new Size(34, 30),
+                MinimumSize = Size.Empty,
+                Padding = new Padding(0),
+                Margin = new Padding(0),
+                Dock = DockStyle.Right,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Font = new Font("Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Point),
+                AccessibleName = emojiLabel,
+                TabStop = true,
+                TabIndex = 1,
+            };
+            // Сначала кнопка резервирует правый край, затем RichEdit заполняет остаток.
+            boxHost.Controls.Add(box);
+            boxHost.Controls.Add(emojiButton);
+            emojiTip = new ToolTip();
+            emojiTip.SetToolTip(emojiButton, emojiLabel);
+            emojiButton.Click += (_, _) =>
+            {
+                if (emojiPopup is not null && !emojiPopup.IsDisposed)
+                {
+                    emojiPopup.Close();
+                    return;
+                }
+                var popup = new EmojiPickerPopup(SuggestedEmoji);
+                emojiPopup = popup;
+                popup.EmoteChosen += emoji =>
+                {
+                    InsertEmoji(box, emoji);
+                    popup.Close();
+                };
+                popup.FormClosed += (_, _) =>
+                {
+                    if (ReferenceEquals(emojiPopup, popup))
+                    {
+                        emojiPopup = null;
+                    }
+                };
+                var buttonScreen = emojiButton.RectangleToScreen(emojiButton.ClientRectangle);
+                var area = Screen.FromControl(emojiButton).WorkingArea;
+                int popupX = Math.Clamp(buttonScreen.Right - popup.Width, area.Left,
+                    Math.Max(area.Left, area.Right - popup.Width));
+                int popupY = buttonScreen.Bottom + 3;
+                if (popupY + popup.Height > area.Bottom)
+                {
+                    popupY = Math.Max(area.Top, buttonScreen.Top - popup.Height - 3);
+                }
+                // StartPosition=Manual не позиционирует окно сам: без явного Location
+                // панель открывалась в углу экрана далеко от поля ввода.
+                popup.Location = new Point(popupX, popupY);
+                popup.Show(form);
+                popup.Activate();
+            };
+        }
+        else
+        {
+            boxHost.Controls.Add(box);
+        }
+        form.FormClosed += (_, _) =>
+        {
+            if (emojiPopup is not null && !emojiPopup.IsDisposed)
+            {
+                emojiPopup.Close();
+            }
+            emojiTip?.Dispose();
         };
 
         Label? counter = null;
@@ -203,5 +300,86 @@ public static class InputDialog
         };
 
         return form.ShowDialog(owner) == DialogResult.OK ? box.Text : null;
+    }
+
+    /// <summary>Вставляет выбранный эмодзи в позицию каретки вместо выделения.</summary>
+    private static void InsertEmoji(RichTextBox box, string emoji)
+    {
+        if (box.IsDisposed)
+        {
+            return;
+        }
+        box.Focus();
+        int start = box.SelectionStart;
+        box.SelectedText = emoji;
+        box.SelectionStart = Math.Min(box.TextLength, start + emoji.Length);
+        box.SelectionLength = 0;
+        box.Focus();
+    }
+}
+
+/// <summary>
+/// Всплывающая панель с десятью цветными эмодзи для новой группы. Небольшое
+/// окно без рамки закрывается при выборе, потере фокуса или Escape.
+/// </summary>
+internal sealed class EmojiPickerPopup : Form
+{
+    private const int Cell = 38;
+    private const int Pad = 4;
+    private const int Columns = 5;
+
+    public event Action<string>? EmoteChosen;
+
+    public EmojiPickerPopup(IReadOnlyList<string> emoji)
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = Theme.Field;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        int rows = Math.Max(1, (emoji.Count + Columns - 1) / Columns);
+        ClientSize = new Size(Columns * Cell + Pad * 2, rows * Cell + Pad * 2);
+        var emojiFont = new Font("Segoe UI Emoji", 15f, FontStyle.Regular, GraphicsUnit.Point);
+        for (int index = 0; index < emoji.Count; index++)
+        {
+            string value = emoji[index];
+            var button = new FlatButton(value, FlatButtonKind.Emoji)
+            {
+                ColorEmoji = true,
+                AutoSize = false,
+                Size = new Size(Cell - 2, Cell - 2),
+                MinimumSize = Size.Empty,
+                Padding = new Padding(0),
+                Margin = new Padding(0),
+                Font = emojiFont,
+                TextAlign = ContentAlignment.MiddleCenter,
+                TabStop = true,
+                AccessibleName = value,
+                Location = new Point(Pad + (index % Columns) * Cell + 1, Pad + (index / Columns) * Cell + 1),
+            };
+            button.Click += (_, _) => EmoteChosen?.Invoke(value);
+            Controls.Add(button);
+        }
+        KeyPreview = true;
+        Deactivate += (_, _) => Close();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using var pen = new Pen(Theme.Accent, 1f);
+        e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.KeyCode == Keys.Escape)
+        {
+            e.Handled = true;
+            Close();
+        }
     }
 }

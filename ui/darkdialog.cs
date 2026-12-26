@@ -1,5 +1,8 @@
 namespace NiceSlop.UI;
 
+/// <summary>Вариант выбора в тёмном диалоге: подпись кнопки и код результата.</summary>
+internal readonly record struct DialogChoice(string Text, string Key);
+
 /// <summary>
 /// Собственный тёмный диалог подтверждения/предупреждения. Заменяет системный
 /// MessageBox, у которого заголовок и фон не следуют тёмной теме приложения.
@@ -8,9 +11,11 @@ namespace NiceSlop.UI;
 internal sealed class DarkDialog : Form
 {
     private DialogResult _result = DialogResult.Cancel;
+    private string? _chosenKey;
 
     private DarkDialog(MainForm? main, string text, string title, MessageBoxButtons buttons,
-        MessageBoxIcon icon, MessageBoxDefaultButton defaultButton)
+        MessageBoxIcon icon, MessageBoxDefaultButton defaultButton,
+        IReadOnlyList<DialogChoice>? choices = null, string? cancelText = null)
     {
         string T(string key, string fallback) => main?.Tr(key) ?? fallback;
         Text = title;
@@ -25,6 +30,14 @@ internal sealed class DarkDialog : Form
         Icon = main?.AppIcon;
         AutoScaleMode = AutoScaleMode.Dpi;
         Theme.EnableDarkTitleBar(this);
+
+        // Единые внешние поля: слева до значка и справа от текста одинаково.
+        const int outerPad = 24;
+        const int badgeSize = 32;
+        const int iconGap = 12;
+        const int maxTextWidth = 460;
+        // Отступ от текста до ряда кнопок: кнопки не прилипают к последней строке.
+        const int buttonTopGap = 20;
 
         // Значок рисуем цветной плашкой с символом, чтобы не зависеть от системных иконок.
         string glyph = icon switch
@@ -43,24 +56,39 @@ internal sealed class DarkDialog : Form
         };
         var badgeLabel = new DialogGlyphBadge
         {
-            Size = new Size(32, 32),
+            Size = new Size(badgeSize, badgeSize),
             Glyph = glyph,
             BadgeColor = badge,
             GlyphColor = icon == MessageBoxIcon.Error ? Color.White : Theme.Ink,
-            Location = new Point(21, 24),
+            Location = new Point(outerPad, outerPad),
         };
 
-        const int textWidth = 460;
         var messageFont = new Font("Segoe UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
-        var measured = TextRenderer.MeasureText(text.Length == 0 ? " " : text, messageFont,
+        string safeText = text.Length == 0 ? " " : text;
+        // Ширина окна по содержимому: самую длинную строку измеряем без переноса,
+        // но длинные абзацы ограничиваем 460 px и переносим по словам.
+        int naturalWidth = 0;
+        foreach (string rawLine in safeText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        {
+            string line = rawLine.Length == 0 ? " " : rawLine;
+            int lineWidth = TextRenderer.MeasureText(line, messageFont, new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+            naturalWidth = Math.Max(naturalWidth, lineWidth);
+        }
+        // Небольшой запас по ширине: Label с WordBreak переносит строку чуть
+        // раньше, чем измерение SingleLine, и без запаса последнее слово
+        // могло оказаться на обрезанной четвёртой строке.
+        int textWidth = Math.Clamp(naturalWidth + 20, 28, maxTextWidth);
+        var measured = TextRenderer.MeasureText(safeText, messageFont,
             new Size(textWidth, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding |
                                               TextFormatFlags.TextBoxControl);
-        int textHeight = Math.Max(24, measured.Height + 6);
+        int textHeight = Math.Max(messageFont.Height + 2, measured.Height + 4);
+        int textX = outerPad + badgeSize + iconGap;
         var message = new Label
         {
             Text = text,
             AutoSize = false,
-            Location = new Point(66, 24),
+            Location = new Point(textX, outerPad),
             Size = new Size(textWidth, textHeight),
             ForeColor = Theme.Text,
             BackColor = Theme.Bg,
@@ -68,38 +96,43 @@ internal sealed class DarkDialog : Form
             UseMnemonic = false,
         };
 
-        int width = 66 + textWidth + 24;
-        int height = 24 + Math.Max(30, textHeight) + 58;
-        ClientSize = new Size(width, height);
         Controls.Add(badgeLabel);
         Controls.Add(message);
 
         // Набор кнопок и их результаты; порядок слева направо как в Windows.
-        var specs = new List<(string Text, DialogResult Result, bool Accent, bool IsCancel)>();
-        switch (buttons)
+        var specs = new List<(string Text, DialogResult Result, bool Accent, bool IsCancel, string Key)>();
+        if (choices is not null)
+        {
+            for (int index = 0; index < choices.Count; index++)
+            {
+                specs.Add((choices[index].Text, DialogResult.None, index == 0, false, choices[index].Key));
+            }
+            specs.Add((cancelText ?? T("dialog_cancel", "Отмена"), DialogResult.Cancel, false, true, ""));
+        }
+        else switch (buttons)
         {
             case MessageBoxButtons.OK:
-                specs.Add((T("dialog_ok", "OK"), DialogResult.OK, true, false));
+                specs.Add((T("dialog_ok", "OK"), DialogResult.OK, true, false, ""));
                 break;
             case MessageBoxButtons.OKCancel:
-                specs.Add((T("dialog_ok", "OK"), DialogResult.OK, true, false));
-                specs.Add((T("dialog_cancel", "Отмена"), DialogResult.Cancel, false, true));
+                specs.Add((T("dialog_ok", "OK"), DialogResult.OK, true, false, ""));
+                specs.Add((T("dialog_cancel", "Отмена"), DialogResult.Cancel, false, true, ""));
                 break;
             case MessageBoxButtons.YesNo:
-                specs.Add((T("dialog_yes", "Да"), DialogResult.Yes, true, false));
-                specs.Add((T("dialog_no", "Нет"), DialogResult.No, false, true));
+                specs.Add((T("dialog_yes", "Да"), DialogResult.Yes, true, false, ""));
+                specs.Add((T("dialog_no", "Нет"), DialogResult.No, false, true, ""));
                 break;
             case MessageBoxButtons.YesNoCancel:
-                specs.Add((T("dialog_yes", "Да"), DialogResult.Yes, true, false));
-                specs.Add((T("dialog_no", "Нет"), DialogResult.No, false, false));
-                specs.Add((T("dialog_cancel", "Отмена"), DialogResult.Cancel, false, true));
+                specs.Add((T("dialog_yes", "Да"), DialogResult.Yes, true, false, ""));
+                specs.Add((T("dialog_no", "Нет"), DialogResult.No, false, false, ""));
+                specs.Add((T("dialog_cancel", "Отмена"), DialogResult.Cancel, false, true, ""));
                 break;
             case MessageBoxButtons.RetryCancel:
-                specs.Add((T("dialog_retry", "Повторить"), DialogResult.Retry, true, false));
-                specs.Add((T("dialog_cancel", "Отмена"), DialogResult.Cancel, false, true));
+                specs.Add((T("dialog_retry", "Повторить"), DialogResult.Retry, true, false, ""));
+                specs.Add((T("dialog_cancel", "Отмена"), DialogResult.Cancel, false, true, ""));
                 break;
             default:
-                specs.Add((T("dialog_ok", "OK"), DialogResult.OK, true, false));
+                specs.Add((T("dialog_ok", "OK"), DialogResult.OK, true, false, ""));
                 break;
         }
 
@@ -122,8 +155,18 @@ internal sealed class DarkDialog : Form
             totalWidth += button.Width + gap;
         }
         totalWidth -= gap;
-        int left = Math.Max(16, (width - totalWidth) / 2);
-        int top = height - 24 - buttonHeight;
+        // Содержимое задаёт ширину, но ряд кнопок тоже должен помещаться целиком.
+        int width = Math.Max(textX + textWidth + outerPad, totalWidth + outerPad * 2);
+        // Чётность ширины подгоняем под ряд кнопок: тогда (width-totalWidth)/2
+        // целое и группа кнопок стоит строго по центру без сдвига на пиксель.
+        if (((width - totalWidth) & 1) != 0)
+        {
+            width++;
+        }
+        int top = outerPad + textHeight + buttonTopGap;
+        int height = top + buttonHeight + outerPad;
+        ClientSize = new Size(width, height);
+        int left = (width - totalWidth) / 2;
         for (int index = 0; index < specs.Count; index++)
         {
             var spec = specs[index];
@@ -133,6 +176,7 @@ internal sealed class DarkDialog : Form
             button.Click += (_, _) =>
             {
                 _result = spec.Result;
+                _chosenKey = spec.Key;
                 Close();
             };
             Controls.Add(button);
@@ -166,7 +210,7 @@ internal sealed class DarkDialog : Form
         KeyPreview = true;
     }
 
-    private static bool labelsContainNo(List<(string Text, DialogResult Result, bool Accent, bool IsCancel)> specs, int index)
+    private static bool labelsContainNo(List<(string Text, DialogResult Result, bool Accent, bool IsCancel, string Key)> specs, int index)
     {
         return index >= 0 && index < specs.Count && specs[index].Result is DialogResult.No or DialogResult.Cancel;
     }
@@ -196,6 +240,41 @@ internal sealed class DarkDialog : Form
             dialog.ShowDialog();
         }
         return dialog._result;
+    }
+
+    /// <summary>
+    /// Показывает тёмный диалог с произвольными кнопками выбора. Возвращает ключ
+    /// выбранного варианта или null, если пользователь отменил или закрыл окно.
+    /// Первый вариант получает акцентную заливку и фокус по умолчанию.
+    /// </summary>
+    public static string? ShowChoice(IWin32Window? owner, string text, string caption,
+        IReadOnlyList<DialogChoice> choices, string cancelText)
+    {
+        if (choices.Count == 0)
+        {
+            return null;
+        }
+        MainForm? main = owner as MainForm;
+        if (main is null && owner is Form form)
+        {
+            main = form.Owner as MainForm ?? form.Owner?.Owner as MainForm;
+        }
+        main ??= Application.OpenForms.OfType<MainForm>().FirstOrDefault();
+        using var dialog = new DarkDialog(main, text, caption, MessageBoxButtons.OK, MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button1, choices, cancelText);
+        if (owner is Form ownerForm && !ownerForm.IsDisposed && ownerForm.Visible)
+        {
+            dialog.ShowDialog(ownerForm);
+        }
+        else if (owner is not null)
+        {
+            dialog.ShowDialog(owner);
+        }
+        else
+        {
+            dialog.ShowDialog();
+        }
+        return dialog._chosenKey;
     }
 }
 

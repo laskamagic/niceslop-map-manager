@@ -51,7 +51,8 @@ public sealed partial class MainForm
         Log(Tr("log_languages_loaded", ("names", string.Join(", ", LanguageNames()))));
         Log($"{AppInfo.AppName} {AppInfo.Version} | {_paths.Base}");
         Log(Tr("cfg_saved"));
-        Log(_state.Config.FetchAuthorsFromPages ? "authors: ON" : Tr("authors_off"));
+        Log(Tr(_state.Config.FetchAuthorsFromPages ? "authors_on" : "authors_off"));
+        RefreshOutdatedAuthors();
 
         FindPaths(quiet: true);
         // Локальные карты CSS / CS:GO / CS2 и личной папки не зависят от выбранной 730.
@@ -67,19 +68,28 @@ public sealed partial class MainForm
             SetStatus(Tr("searching"));
         }
 
-        // При автономном запуске сразу подгружаем список из сохранённого
-        // источника, если для него уже есть ссылка.
-        if (_state.Config.SourceMode == "web" && !string.IsNullOrWhiteSpace(_state.Config.WebCatalogUrl))
+        // Выбора одного способа скачивания больше нет: при запуске обновляем
+        // все источники, для которых заполнены ссылки. Каждый работает независимо.
+        foreach (var code in new[] { "yandex", "web", "steam" })
+        {
+            string configured = SourceUrlFor(code);
+            if (configured.Length > 0 &&
+                _state.SourceCatalogs.TryGetValue(code, out var cached) && cached.Count > 0)
+            {
+                _catalogLoadedUrls[code] = configured;
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(_state.Config.YandexUrl))
+        {
+            LoadCloud(quiet: true);
+        }
+        if (!string.IsNullOrWhiteSpace(_state.Config.WebCatalogUrl))
         {
             LoadWebCatalog(quiet: true);
         }
-        else if (_state.Config.SourceMode == "collection" && !string.IsNullOrWhiteSpace(_state.Config.CollectionUrl))
+        if (!string.IsNullOrWhiteSpace(_state.Config.CollectionUrl))
         {
             LoadCollection(quiet: true);
-        }
-        else if (_state.Config.SourceMode == "yandex" && !string.IsNullOrWhiteSpace(_state.Config.YandexUrl))
-        {
-            LoadCloud(quiet: true);
         }
     }
 
@@ -656,7 +666,7 @@ public sealed partial class MainForm
                 }
                 if (record is null)
                 {
-                    PostToUi(() => MarkLocalScanFailure(generation, root, pid, "папка карты стала недоступна"));
+                    PostToUi(() => MarkLocalScanFailure(generation, root, pid, Tr("note_map_folder_unavailable")));
                     continue;
                 }
                 found.Add(pid);
@@ -735,7 +745,7 @@ public sealed partial class MainForm
             string displayRoot = PathStandard.NormalizeExisting(_state.Config.WorkshopPath);
             map.LocalPath = PathStandard.Normalize(Path.Combine(displayRoot, pid));
         }
-        map.Problem = "Ошибка чтения карты: " + reason;
+        map.Problem = Tr("note_map_read_error_prefix") + reason;
         BumpRevision(pid);
         RequestFrame();
     }
@@ -771,7 +781,8 @@ public sealed partial class MainForm
             string displayRoot = PathStandard.NormalizeExisting(_state.Config.WorkshopPath);
             map.LocalPath = PathStandard.Normalize(Path.Combine(displayRoot.Length > 0 ? displayRoot : PathStandard.NormalizeExisting(root), pid));
             CoreLib.ApplyLocalRecord(map, record);
-            if (record.ScanErrors.Count == 0 && map.Problem.StartsWith("Ошибка чтения карты:", StringComparison.Ordinal))
+            if (record.ScanErrors.Count == 0 &&
+                map.Problem.StartsWith(Tr("note_map_read_error_prefix"), StringComparison.Ordinal))
             {
                 map.Problem = "";
             }
@@ -1021,7 +1032,7 @@ public sealed partial class MainForm
                 map = CoreLib.NewMap(pid);
                 _state.Maps[pid] = map;
             }
-            map.Problem = $"Workshop: no data (code {code})";
+            map.Problem = Tr("note_workshop_no_data", ("code", code));
             map.FetchedAt = fetched;
             BumpRevision(pid);
         }
@@ -1033,7 +1044,7 @@ public sealed partial class MainForm
     {
         _busyMeta.ExceptWith(ids);
         string message = Tr("meta_done", ("n", ids.Count));
-        if (_activePid is null && !_cloudInflight)
+        if (_activePid is null && _catalogLoading.Count == 0)
         {
             SetStatus(message);
         }
@@ -1145,14 +1156,50 @@ public sealed partial class MainForm
         }
         var cached = _state.People.GetValueOrDefault(pid);
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (cached is not null &&
-            (cached.Manual || !string.IsNullOrEmpty(cached.Author) || _peopleInflight.Contains(pid) ||
-             now - cached.Ts <= 7 * 24 * 3600))
+        if (_peopleInflight.Contains(pid))
         {
             return;
         }
+        if (cached is not null)
+        {
+            if (cached.Manual)
+            {
+                return;
+            }
+            // Кэш старого разбора (schema < 2) мог записать в автора первого человека
+            // из блока "Created by", а не настоящего creator из Steam API. Его перечитываем
+            // сразу, не дожидаясь недельного срока.
+            if (cached.Schema >= PersonEntry.CurrentSchema && now - cached.Ts <= 7 * 24 * 3600)
+            {
+                return;
+            }
+        }
         _peopleInflight.Add(pid);
         _ = PeopleWorkerAsync(pid, creator, _state.Profiles.GetValueOrDefault(creator, ""));
+    }
+
+    /// <summary>Фоново перечитывает устаревшие или отсутствующие данные авторов при запуске.</summary>
+    private void RefreshOutdatedAuthors()
+    {
+        if (!_state.Config.AllowSteamApi || !_state.Config.FetchAuthorsFromPages)
+        {
+            return;
+        }
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        foreach (var map in _state.Maps.Values)
+        {
+            if (map.Creator.Length == 0 || map.Id.Length == 0 || !map.Id.All(char.IsDigit))
+            {
+                continue;
+            }
+            var cached = _state.People.GetValueOrDefault(map.Id);
+            if (cached is not null &&
+                (cached.Manual || (cached.Schema >= PersonEntry.CurrentSchema && now - cached.Ts <= 7 * 24 * 3600)))
+            {
+                continue;
+            }
+            MaybePeople(map.Id, map.Creator);
+        }
     }
 
     /// <summary>Читает ники авторов со страницы карты и сохраняет их в кэш.</summary>
@@ -1162,25 +1209,9 @@ public sealed partial class MainForm
         {
             var api = new SteamAPI(_http, _gate);
             var pairs = await api.PeopleAsync(pid);
-            string author = "";
-            var coauthors = new List<string>();
-            if (pairs.Count > 0)
-            {
-                int index = 0;
-                if (creator.Length > 0)
-                {
-                    for (int position = 0; position < pairs.Count; position++)
-                    {
-                        if (pairs[position].SteamId.Length > 0 && pairs[position].SteamId == creator)
-                        {
-                            index = position;
-                            break;
-                        }
-                    }
-                }
-                author = pairs[index].Name;
-                coauthors = pairs.Where((_, position) => position != index).Select(item => item.Name).ToList();
-            }
+            var assigned = SteamAPI.AssignAuthors(pairs, creator);
+            string author = assigned.Author;
+            var coauthors = assigned.Coauthors;
             string profileName = "";
             if (author.Length == 0 && creator.Length > 0)
             {
@@ -1190,9 +1221,10 @@ public sealed partial class MainForm
                     profileName = author;
                 }
             }
-            coauthors = coauthors.Distinct().Where(name => name.Length > 0 &&
-                                                           !string.Equals(name, author, StringComparison.OrdinalIgnoreCase)).ToList();
-            HandlePeople(pid, author, coauthors, creator, profileName);
+            // Если официальный блок создателей не разобрался, сохраняем только ник
+            // владельца профиля и оставляем старую схему, чтобы повторить чтение позже.
+            int schema = pairs.Count > 0 ? PersonEntry.CurrentSchema : 1;
+            HandlePeople(pid, author, coauthors, creator, profileName, schema);
         }
         catch (RateLimitError error)
         {
@@ -1209,7 +1241,8 @@ public sealed partial class MainForm
         }
     }
 
-    private void HandlePeople(string pid, string author, List<string> coauthors, string creator, string profileName)
+    private void HandlePeople(string pid, string author, List<string> coauthors, string creator, string profileName,
+        int schema = PersonEntry.CurrentSchema)
     {
         var old = _state.People.GetValueOrDefault(pid);
         if (old?.Manual == true)
@@ -1221,6 +1254,7 @@ public sealed partial class MainForm
             Author = author,
             Co = coauthors,
             Ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            Schema = schema,
         };
         if (profileName.Length > 0 && creator.Length > 0)
         {
@@ -1235,10 +1269,9 @@ public sealed partial class MainForm
         {
             map.Author = author;
         }
-        if (coauthors.Count > 0)
-        {
-            map.Coauthors = coauthors.ToList();
-        }
+        // Список из официального блока создателей - полный: если соавторов не осталось,
+        // старые ошибочные подписи нужно очистить.
+        map.Coauthors = coauthors.ToList();
         BumpRevision(pid);
         TouchCache();
         RequestFrame();
@@ -1265,13 +1298,12 @@ public sealed partial class MainForm
         {
             if (!quiet)
             {
-                DarkDialog.Show(this, Tr("cloud_err") + ": /client/disk/ link is not public", AppInfo.AppName,
+                DarkDialog.Show(this, Tr("cloud_err_private_link"), AppInfo.AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             return;
         }
         _state.Config.YandexUrl = url;
-        SetSourceMode("yandex");
         StartCatalogLoad("yandex", url, quiet);
     }
 
@@ -1287,7 +1319,6 @@ public sealed partial class MainForm
             return;
         }
         _state.Config.WebCatalogUrl = url;
-        SetSourceMode("web");
         StartCatalogLoad("web", url, quiet);
     }
 
@@ -1313,19 +1344,23 @@ public sealed partial class MainForm
                 DarkDialog.Show(this, Tr("collection_err_invalid_link"), AppInfo.AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-            Log(Tr("collection_err_invalid_link"));
+            if (!quiet)
+            {
+                Log(Tr("collection_err_invalid_link"));
+            }
             return;
         }
         _state.Config.CollectionUrl = raw;
-        SetSourceMode("collection");
         StartCatalogLoad("steam", raw, quiet);
     }
 
     private void StartCatalogLoad(string source, string url, bool quiet)
     {
-        _cloudGen++;
-        int generation = _cloudGen;
-        _cloudInflight = true;
+        string code = NormalizeSource(source);
+        int generation = ++_cloudGen;
+        _catalogGeneration[code] = generation;
+        _catalogLoading.Add(code);
+        _catalogErrors.Remove(code);
         MarkConfigDirty();
         string readingKey = source switch
         {
@@ -1337,6 +1372,7 @@ public sealed partial class MainForm
         SetStatus(Tr(readingKey));
         Log(Tr("log_catalog_request", ("source", Tr("log_source_short_" + source)), ("url", url)));
         _ = CatalogWorkerAsync(generation, source, url);
+        _settingsForm?.RefreshSourceStatuses();
         _ = quiet;
     }
 
@@ -1555,12 +1591,14 @@ public sealed partial class MainForm
     /// <summary>Применяет найденные записи каталога: обновляет метаданные и превью.</summary>
     private void HandleCloud(int generation, Dictionary<string, CloudEntry> found, string source)
     {
-        if (generation != _cloudGen || _closing)
+        string currentSource = NormalizeSource(source);
+        if (!_catalogGeneration.TryGetValue(currentSource, out int expected) || generation != expected || _closing)
         {
             return;
         }
-        _cloudInflight = false;
-        string currentSource = NormalizeSource(source);
+        _catalogLoading.Remove(currentSource);
+        _catalogErrors.Remove(currentSource);
+        _catalogLoadedUrls[currentSource] = SourceUrlFor(currentSource);
         _cloudSource = currentSource;
         // Запоминаем каталог этого источника отдельно, чтобы карты других
         // подключённых источников не пропадали из левой панели и из списка.
@@ -1645,17 +1683,23 @@ public sealed partial class MainForm
         {
             RequestMeta(newIds, false, warn: false);
         }
+        _settingsForm?.RefreshSourceStatuses();
     }
 
     private void HandleCloudError(int generation, string message, string source)
     {
-        if (generation != _cloudGen || _closing)
+        string currentSource = NormalizeSource(source);
+        if (!_catalogGeneration.TryGetValue(currentSource, out int expected) || generation != expected || _closing)
         {
             return;
         }
-        _cloudInflight = false;
+        _catalogLoading.Remove(currentSource);
+        if (message == "LINK_NOT_PUBLIC")
+        {
+            message = Tr("yandex_link_not_public_detail");
+        }
         string error;
-        if (source == "steam")
+        if (currentSource == "steam")
         {
             string? key = message switch
             {
@@ -1672,21 +1716,18 @@ public sealed partial class MainForm
         }
         else
         {
-            error = Tr(source == "web" ? "cloud_err_catalog" : "cloud_err");
+            error = Tr(currentSource == "web" ? "cloud_err_catalog" : "cloud_err");
         }
+        _catalogErrors[currentSource] = error;
         LogError($"{error}: {message}");
         SetStatus(error + ": " + message);
-        if (_settingsForm is not null && !_settingsForm.IsDisposed)
-        {
-            // Окно настроек само обновляет подпись по таймеру; здесь достаточно
-            // сохранить текст последней ошибки для журнала и строки состояния.
-        }
+        _settingsForm?.RefreshSourceStatuses();
     }
 
-    /// <summary>Текст состояния источника для окна настроек.</summary>
+    /// <summary>Общий текст состояния каталогов (для сводки и старых проверок).</summary>
     internal string CloudStatusText()
     {
-        if (_cloudInflight)
+        if (_catalogLoading.Count > 0 && _state.Cloud.Count == 0)
         {
             return "…";
         }
@@ -1695,6 +1736,88 @@ public sealed partial class MainForm
             return Tr("cloud_ok", ("source", SourceLabel(_cloudSource)), ("n", _state.Cloud.Count));
         }
         return Tr("cloud_status_none");
+    }
+
+    /// <summary>Настроенный адрес источника: yandex/web/steam (collection).</summary>
+    internal string SourceUrlFor(string source)
+    {
+        return NormalizeSource(source) switch
+        {
+            "yandex" => (_state.Config.YandexUrl ?? "").Trim(),
+            "web" => (_state.Config.WebCatalogUrl ?? "").Trim(),
+            "steam" => (_state.Config.CollectionUrl ?? "").Trim(),
+            _ => "",
+        };
+    }
+
+    /// <summary>Пользователь изменил ссылку источника: старое состояние и результат его загрузки больше не относятся к новому адресу.</summary>
+    internal void SourceUrlEdited(string source)
+    {
+        string code = NormalizeSource(source);
+        if (code.Length == 0)
+        {
+            return;
+        }
+        _catalogGeneration[code] = ++_cloudGen;
+        _catalogLoading.Remove(code);
+        _catalogErrors.Remove(code);
+        _catalogLoadedUrls.Remove(code);
+    }
+
+    /// <summary>Текст состояния конкретного источника под его полем ввода в настройках.</summary>
+    internal string SourceStatusText(string source)
+    {
+        string code = NormalizeSource(source);
+        if (code.Length == 0)
+        {
+            return Tr("cloud_status_none");
+        }
+        if (_catalogLoading.Contains(code))
+        {
+            return Tr(code switch
+            {
+                "yandex" => "reading_cloud",
+                "steam" => "reading_collection",
+                _ => "reading_catalog",
+            });
+        }
+        if (_catalogErrors.TryGetValue(code, out string? error) && !string.IsNullOrEmpty(error))
+        {
+            return Tr("source_state_error", ("err", error));
+        }
+        string url = SourceUrlFor(code);
+        if (url.Length == 0)
+        {
+            return Tr("source_state_nolink");
+        }
+        if (_catalogLoadedUrls.TryGetValue(code, out string? loaded) &&
+            string.Equals(loaded, url, StringComparison.Ordinal))
+        {
+            int count = _state.SourceCatalogs.TryGetValue(code, out var catalog) ? catalog.Count : 0;
+            return Tr("source_state_ok", ("n", count));
+        }
+        return Tr("cloud_status_none");
+    }
+
+    /// <summary>Цвет подписи состояния источника: ошибка красная, успех зелёный, загрузка голубая.</summary>
+    internal Color SourceStatusColor(string source)
+    {
+        string code = NormalizeSource(source);
+        if (_catalogLoading.Contains(code))
+        {
+            return Theme.Accent;
+        }
+        if (_catalogErrors.TryGetValue(code, out string? error) && !string.IsNullOrEmpty(error))
+        {
+            return Theme.Zm;
+        }
+        string url = SourceUrlFor(code);
+        if (url.Length > 0 && _catalogLoadedUrls.TryGetValue(code, out string? loaded) &&
+            string.Equals(loaded, url, StringComparison.Ordinal))
+        {
+            return Theme.Ok;
+        }
+        return Theme.Sub;
     }
 
     // ============================== сохранение ===============================

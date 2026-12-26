@@ -401,44 +401,6 @@ public sealed class MapMediaView : UserControl
         RenderPicture();
     }
 
-    /// <summary>
-    /// Автоматически переключает обложку, все кадры и радары по кругу. Так все доступные
-    /// материалы постоянно демонстрируются в окне подробностей без ручного выбора вкладок.
-    /// </summary>
-    public void AdvanceSlideshow()
-    {
-        if (IsDisposed || _loading || _local is null)
-        {
-            return;
-        }
-        var sequence = new List<(MapMediaMode Mode, int Index)> { (MapMediaMode.Workshop, 0) };
-        for (int index = 0; index < _local.Screenshots.Count; index++)
-        {
-            sequence.Add((MapMediaMode.Screenshots, index));
-        }
-        for (int index = 0; index < _local.Radars.Count; index++)
-        {
-            sequence.Add((MapMediaMode.Radar, index));
-        }
-        if (sequence.Count <= 1)
-        {
-            return;
-        }
-        int current = _mode switch
-        {
-            MapMediaMode.Screenshots => sequence.FindIndex(item => item.Mode == MapMediaMode.Screenshots && item.Index == _shotIndex),
-            MapMediaMode.Radar => sequence.FindIndex(item => item.Mode == MapMediaMode.Radar && item.Index == _radarIndex),
-            _ => 0,
-        };
-        var next = sequence[(Math.Max(0, current) + 1) % sequence.Count];
-        _mode = next.Mode;
-        _shotIndex = next.Mode == MapMediaMode.Screenshots ? next.Index : _shotIndex;
-        _radarIndex = next.Mode == MapMediaMode.Radar ? next.Index : _radarIndex;
-        UpdateModeButtons();
-        UpdateFooter();
-        RenderPicture();
-    }
-
     private int CurrentCount => _mode switch
     {
         MapMediaMode.Screenshots => _local?.Screenshots.Count ?? 0,

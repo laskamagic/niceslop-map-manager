@@ -102,7 +102,7 @@ public sealed partial class MainForm
         // от пользовательских групп и избранного.
         if (_sourceFilter is not null)
         {
-            _filteredRows = _filteredRows.Where(map => MapSourceOf(map) == _sourceFilter).ToList();
+            _filteredRows = _filteredRows.Where(map => MapBelongsToSource(map, _sourceFilter)).ToList();
         }
         int total = _filteredRows.Count;
         var visible = _filteredRows.Select(map => map.Id).ToHashSet(StringComparer.Ordinal);
@@ -161,7 +161,9 @@ public sealed partial class MainForm
             GameKey = MapGames.IsKnown(map.Game) ? map.Game : MapGames.Cs2,
             GameText = MapGames.Label(MapGames.IsKnown(map.Game) ? map.Game : MapGames.Cs2),
             ShowId = ShowMapId(map),
-            Preview = GetDisplayImage(map.Id, 88, 64),
+            // Превью рисуется провайдером только для видимых строк: не декодируем
+            // 50 миниатюр заранее при каждой пересборке страницы.
+            Preview = null,
             ModeKey = modeKey,
             ModeText = modeText,
             StatusKey = state,
@@ -303,7 +305,36 @@ public sealed partial class MainForm
     internal int CountMapsOfSource(string source)
     {
         string code = NormalizeSource(source);
-        return code.Length == 0 ? 0 : _state.Maps.Values.Count(map => MapSourceOf(map) == code);
+        if (code.Length == 0)
+        {
+            return 0;
+        }
+        // Карта может быть доступна сразу в нескольких каталогах: считаем все
+        // доступные из этого источника, а не только основную привязку карты.
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var map in _state.Maps.Values)
+        {
+            if (MapBelongsToSource(map, code))
+            {
+                ids.Add(map.Id);
+            }
+        }
+        return ids.Count;
+    }
+
+    /// <summary>Доступна ли карта из указанного источника (как основного или в его каталоге).</summary>
+    internal bool MapBelongsToSource(MapInfo map, string source)
+    {
+        string code = NormalizeSource(source);
+        if (code.Length == 0)
+        {
+            return false;
+        }
+        if (MapSourceOf(map) == code)
+        {
+            return true;
+        }
+        return _state.SourceCatalogs.TryGetValue(code, out var catalog) && catalog.ContainsKey(map.Id);
     }
 
     /// <summary>
@@ -323,6 +354,18 @@ public sealed partial class MainForm
                 case "yandex": yandex = true; break;
                 case "web": web = true; break;
                 case "steam": steam = true; break;
+            }
+        }
+        foreach (var code in _state.SourceCatalogs.Keys)
+        {
+            if (_state.SourceCatalogs[code] is { Count: > 0 })
+            {
+                switch (code)
+                {
+                    case "yandex": yandex = true; break;
+                    case "web": web = true; break;
+                    case "steam": steam = true; break;
+                }
             }
         }
         if (yandex) result.Add("yandex");
@@ -388,19 +431,97 @@ public sealed partial class MainForm
 
     // ============================== пагинация ================================
 
-    /// <summary>Строит кнопки страниц и подпись "Страница X из Y".</summary>
+    /// <summary>Создаёт постоянный набор кнопок пагинации один раз для текущего окна.</summary>
+    private void EnsurePaginationControls()
+    {
+        if (_pageControls is null || _pageControls.IsDisposed)
+        {
+            return;
+        }
+        if (_pagePrevButton is not null && !_pagePrevButton.IsDisposed)
+        {
+            return;
+        }
+        _pageControls.SuspendLayout();
+        foreach (Control control in _pageControls.Controls.Cast<Control>().ToList())
+        {
+            _pageControls.Controls.Remove(control);
+            control.Dispose();
+        }
+        _pageNumberButtons.Clear();
+        _pagePrevButton = MakePageButton(Tr("page_prev"));
+        _pagePrevButton.Click += (_, _) => GoToPage(_page - 1);
+        _pageControls.Controls.Add(_pagePrevButton);
+        // Семь постоянных кнопок: при малом числе страниц лишние просто скрыты.
+        for (int index = 0; index < 7; index++)
+        {
+            var button = MakePageButton("1");
+            int slot = index;
+            button.Click += (_, _) =>
+            {
+                // Номер текущего слота читаем из подписи: при сдвиге окна страниц
+                // кнопка остаётся той же и ведёт на актуальную страницу.
+                if (slot < _pageNumberButtons.Count && int.TryParse(_pageNumberButtons[slot].Text, out int target))
+                {
+                    GoToPage(target);
+                }
+            };
+            button.Visible = false;
+            _pageNumberButtons.Add(button);
+            _pageControls.Controls.Add(button);
+        }
+        _pageNextButton = MakePageButton(Tr("page_next"));
+        _pageNextButton.Click += (_, _) => GoToPage(_page + 1);
+        _pageControls.Controls.Add(_pageNextButton);
+        _pageInfoLabel = new Label
+        {
+            Text = "",
+            AutoSize = false,
+            Size = new Size(10, 27),
+            ForeColor = Theme.Sub,
+            BackColor = Theme.Bg,
+            Font = Theme.Small,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(8, 5, 6, 4),
+        };
+        _pageControls.Controls.Add(_pageInfoLabel);
+        _pageControls.ResumeLayout(false);
+    }
+
+    // Однотипная кнопка страницы: номера и стрелки рисуются без многоточия.
+    private static FlatButton MakePageButton(string text)
+    {
+        return new FlatButton(text, FlatButtonKind.Page)
+        {
+            AutoSize = false,
+            // Сначала снимаем минимальную высоту 30 px из конструктора FlatButton,
+            // иначе новый Size обрежется до 30. Фактическая высота была 30 px,
+            // теперь 27 px (-10 %): между номером и цветной полосой снизу
+            // появляется больше воздуха, шрифт и ширина прежние.
+            MinimumSize = Size.Empty,
+            Size = new Size(34, 27),
+            Padding = new Padding(0),
+            Font = Theme.Button,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Margin = new Padding(2, 5, 2, 4),
+        };
+    }
+
+    /// <summary>
+    /// Обновляет подписи, активную страницу и видимость постоянных кнопок.
+    /// Элементы не пересоздаются, поэтому пагинация не мигает ни при смене
+    /// страницы, ни при обновлении медиа.
+    /// </summary>
     private void UpdatePagination()
     {
         if (_pageControls is null || _pageControls.IsDisposed)
         {
             return;
         }
-        _refreshingPage = true;
-        _pageControls.SuspendLayout();
-        foreach (Control control in _pageControls.Controls.Cast<Control>().ToList())
+        EnsurePaginationControls();
+        if (_pagePrevButton is null || _pageNextButton is null || _pageInfoLabel is null)
         {
-            _pageControls.Controls.Remove(control);
-            control.Dispose();
+            return;
         }
         int total = _filteredRows.Count;
         string info;
@@ -414,87 +535,63 @@ public sealed partial class MainForm
         {
             info = Tr("page_info_empty");
         }
-
-        var prev = new FlatButton(Tr("page_prev"), FlatButtonKind.Page)
-        {
-            AutoSize = false,
-        Size = new Size(34, 26),
-            MinimumSize = Size.Empty,
-            Padding = new Padding(0),
-            Font = Theme.Button,
-            TextAlign = ContentAlignment.MiddleCenter,
-            Margin = new Padding(2, 5, 2, 5),
-            Enabled = _page > 1,
-        };
-        int previousPage = _page - 1;
-        prev.Click += (_, _) => GoToPage(previousPage);
-        _pageControls.Controls.Add(prev);
         // Показываем до семи страниц без пропусков, а при большем числе -
-        // окно из пяти соседних номеров. Пропусков и многоточий нет: номер
-        // всегда читается как обычная кнопка, а к краям ведут стрелки.
-        int firstShown;
-        int lastShown;
-        if (_pageCount <= 7)
-        {
-            firstShown = 1;
-            lastShown = _pageCount;
-        }
-        else
+        // окно из пяти соседних номеров. К краям ведут стрелки.
+        int firstShown = 1;
+        int shown = _pageCount;
+        if (_pageCount > 7)
         {
             firstShown = Math.Clamp(_page - 2, 1, _pageCount - 4);
-            lastShown = firstShown + 4;
+            shown = 5;
         }
-        for (int pageNumber = firstShown; pageNumber <= lastShown; pageNumber++)
+        _refreshingPage = true;
+        _pageControls.SuspendLayout();
+        try
         {
-            // Все кнопки страниц одного вида Page: активная отличается цветом
-            // через SetActive, а не "акцентным" типом кнопки, из-за которого
-            // номер рисовался с многоточием ("1...").
-            var button = new FlatButton(pageNumber.ToString(), FlatButtonKind.Page)
+            if (_pagePrevButton.Enabled != (_page > 1))
             {
-                AutoSize = false,
-                Size = new Size(34, 26),
-                MinimumSize = Size.Empty,
-                Padding = new Padding(0),
-                Font = Theme.Button,
-                TextAlign = ContentAlignment.MiddleCenter,
-                Margin = new Padding(2, 5, 2, 5),
-            };
-            button.SetActive(pageNumber == _page);
-            // Захватываем отдельную копию номера: в цикле for переменная одна
-            // на все итерации, и раньше все кнопки вели на последнюю страницу.
-            int target = pageNumber;
-            button.Click += (_, _) => GoToPage(target);
-            _pageControls.Controls.Add(button);
+                _pagePrevButton.Enabled = _page > 1;
+            }
+            if (_pageNextButton.Enabled != (_page < _pageCount))
+            {
+                _pageNextButton.Enabled = _page < _pageCount;
+            }
+            for (int index = 0; index < _pageNumberButtons.Count; index++)
+            {
+                var button = _pageNumberButtons[index];
+                bool visible = index < shown;
+                if (button.Visible != visible)
+                {
+                    button.Visible = visible;
+                }
+                if (!visible)
+                {
+                    continue;
+                }
+                int pageNumber = firstShown + index;
+                string label = pageNumber.ToString();
+                if (button.Text != label)
+                {
+                    button.Text = label;
+                }
+                // Все кнопки одного вида; активная выделяется через SetActive.
+                button.SetActive(pageNumber == _page);
+            }
+            if (_pageInfoLabel.Text != info)
+            {
+                _pageInfoLabel.Text = info;
+            }
+            int infoWidth = TextRenderer.MeasureText(info, Theme.Small).Width + 4;
+            if (_pageInfoLabel.Width != infoWidth)
+            {
+                _pageInfoLabel.Width = infoWidth;
+            }
         }
-        var next = new FlatButton(Tr("page_next"), FlatButtonKind.Page)
+        finally
         {
-            AutoSize = false,
-            Size = new Size(34, 26),
-            MinimumSize = Size.Empty,
-            Padding = new Padding(0),
-            Font = Theme.Button,
-            TextAlign = ContentAlignment.MiddleCenter,
-            Margin = new Padding(2, 5, 2, 5),
-            Enabled = _page < _pageCount,
-        };
-        int nextPage = _page + 1;
-        next.Click += (_, _) => GoToPage(nextPage);
-        _pageControls.Controls.Add(next);
-        int infoWidth = TextRenderer.MeasureText(info, Theme.Small).Width + 4;
-        var infoLabel = new Label
-        {
-            Text = info,
-            AutoSize = false,
-            Size = new Size(infoWidth, 26),
-            ForeColor = Theme.Sub,
-            BackColor = Theme.Bg,
-            Font = Theme.Small,
-            TextAlign = ContentAlignment.MiddleLeft,
-            Margin = new Padding(8, 5, 6, 5),
-        };
-        _pageControls.Controls.Add(infoLabel);
-        _pageControls.ResumeLayout();
-        _refreshingPage = false;
+            _pageControls.ResumeLayout(false);
+            _refreshingPage = false;
+        }
         PositionPageControls();
     }
 
@@ -915,7 +1012,8 @@ public sealed partial class MainForm
             return null;
         }
         string? name = InputDialog.Prompt(this, Tr("group_create_title"), Tr("group_create_prompt"), "",
-            "OK", Tr("cancel"), Groups.MaxNameLength, Tr("group_name_counter"));
+            "OK", Tr("cancel"), Groups.MaxNameLength, Tr("group_name_counter"),
+            compact: true, emojiPicker: true, emojiLabel: Tr("group_emoji_btn"));
         if (name is null)
         {
             return null;
@@ -951,7 +1049,7 @@ public sealed partial class MainForm
         }
         string oldName = group.Name;
         string? name = InputDialog.Prompt(this, Tr("group_rename_title"), Tr("group_rename_prompt"), oldName,
-            "OK", Tr("cancel"), Groups.MaxNameLength, Tr("group_name_counter"));
+            "OK", Tr("cancel"), Groups.MaxNameLength, Tr("group_name_counter"), compact: true);
         if (name is null)
         {
             return;
@@ -1280,16 +1378,108 @@ public sealed partial class MainForm
 
     internal bool CanDownload(string pid)
     {
-        if (!_state.Maps.TryGetValue(pid, out var map) || map.Cloud is null ||
-            _pending.Contains(pid) || _activePid == pid)
-        {
-            return false;
-        }
+        return AvailableDownloadSources(pid).Count > 0;
+    }
+
+    // Куда эта игра умеет устанавливать скачанные карты.
+    private bool DownloadDestinationReady(MapInfo map)
+    {
         if (map.Game is MapGames.Css or MapGames.Csgo)
         {
             return _gameFolders.Any(folder => folder.Game == map.Game);
         }
-        return !string.IsNullOrWhiteSpace(_state.Config.WorkshopPath);
+        return map.Game == MapGames.Cs2 && !string.IsNullOrWhiteSpace(_state.Config.WorkshopPath);
+    }
+
+    /// <summary>
+    /// Запись каталога выбранного источника для карты. Для Steam годится и
+    /// собственная запись карты, для Яндекс.Диска/веб-каталога - их каталоги.
+    /// </summary>
+    internal CloudEntry? CatalogEntryFor(MapInfo map, string source)
+    {
+        string code = NormalizeSource(source);
+        if (code.Length == 0)
+        {
+            return null;
+        }
+        if (_state.SourceCatalogs.TryGetValue(code, out var catalog) &&
+            catalog.TryGetValue(map.Id, out var entry) && entry is not null)
+        {
+            return entry;
+        }
+        if (NormalizeSource(map.Cloud?.Source) == code)
+        {
+            return map.Cloud;
+        }
+        return null;
+    }
+
+    // SteamCMD умеет скачивать любую публичную Workshop-карту CS2 по числовому ID,
+    // даже если её нет в загруженных каталогах Яндекс.Диска или веб-каталога.
+    private bool SteamCmdAvailable(MapInfo map)
+    {
+        return map.Game == MapGames.Cs2 && map.Id.Length > 0 && map.Id.All(char.IsDigit) &&
+               DownloadDestinationReady(map);
+    }
+
+    /// <summary>Можно ли скачать/обновить карту из указанного источника.</summary>
+    internal bool CanDownloadFrom(string pid, string source)
+    {
+        if (!_state.Maps.TryGetValue(pid, out var map) || IsBusy(pid))
+        {
+            return false;
+        }
+        string code = NormalizeSource(source);
+        if (code == "steam")
+        {
+            return SteamCmdAvailable(map);
+        }
+        if (code is not ("yandex" or "web"))
+        {
+            return false;
+        }
+        return DownloadDestinationReady(map) && CatalogEntryFor(map, code) is not null;
+    }
+
+    /// <summary>Все доступные способы загрузки карты: steam, yandex, web.</summary>
+    internal List<string> AvailableDownloadSources(string pid)
+    {
+        var result = new List<string>();
+        if (!_state.Maps.ContainsKey(pid))
+        {
+            return result;
+        }
+        foreach (string code in new[] { "steam", "yandex", "web" })
+        {
+            if (CanDownloadFrom(pid, code))
+            {
+                result.Add(code);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Готовая запись облака для выбранного пользователем источника загрузки.</summary>
+    internal CloudEntry? BuildDownloadEntry(MapInfo map, string source)
+    {
+        string code = NormalizeSource(source);
+        if (code == "steam")
+        {
+            var known = CatalogEntryFor(map, "steam");
+            if (known is not null && NormalizeSource(known.Source) == "steam")
+            {
+                return known;
+            }
+            return new CloudEntry
+            {
+                Source = "steam",
+                Game = map.Game.Length > 0 ? map.Game : MapGames.Cs2,
+                Name = $"{map.Id}.zip",
+                Title = map.Title,
+                Modified = map.WsUpdated,
+            };
+        }
+        return code is "yandex" or "web" ? CatalogEntryFor(map, code) : null;
     }
 
     /// <summary>Идёт ли для карты загрузка или обновление прямо сейчас.</summary>
@@ -1324,9 +1514,9 @@ public sealed partial class MainForm
         }
         string archiveLine = $"{Tr("size_cloud")}: {(archiveSize > 0 ? CoreLib.Human(archiveSize) : "???")}  ·  " +
                              $"{Tr("cloud_ver")}: {CoreLib.Fdate(cloud?.Modified, "???")}";
-        return includeAdded
-            ? new List<string> { localLine, steamLine, locationLine, archiveLine }
-            : new List<string> { localLine, steamLine, locationLine };
+        // Сначала размеры и версии (диск, Steam, архив), затем расположение файла -
+        // последней строкой данных прямо перед примечанием о состоянии.
+        return new List<string> { localLine, steamLine, archiveLine, locationLine };
     }
 
     /// <summary>Полный путь к установленному файлу карты: VPK для CS2 или BSP/VPK для локальной карты.</summary>
@@ -1527,8 +1717,9 @@ public sealed partial class MainForm
                 {
                     LogWarn(Tr("log_local_media_error", ("pid", pid)));
                 }
-                _mapView?.Invalidate();
-                RequestFrame();
+                // Медиа догрузилось в фоне: достаточно перерисовать видимые кадры
+                // и обложку правой панели, не пересобирая строки и пагинацию.
+                _mapView?.RefreshMediaFrame();
                 RefreshDetailPanel();
             });
         }
@@ -1550,14 +1741,25 @@ public sealed partial class MainForm
     /// <summary>Забывает медиа карты после обновления файлов, чтобы кадры и радар прочитались заново.</summary>
     private void InvalidateEmbeddedMedia(string pid)
     {
+        // Эпоха делает недействительными уже запущенные фоновые отрисовки старых кадров.
+        _mediaEpoch++;
         _embeddedMedia.Remove(pid);
         foreach (var key in _mediaRenderCache.Keys.Where(item => item.StartsWith(pid + "|", StringComparison.Ordinal)).ToList())
         {
             _mediaRenderCache.Remove(key);
+            if (_mediaRenderCost.Remove(key, out long cost))
+            {
+                _mediaRenderBytes = Math.Max(0, _mediaRenderBytes - cost);
+            }
         }
     }
 
-    /// <summary>Следующий такт общего слайдшоу: список, карточки, правая панель и окна подробностей.</summary>
+    /// <summary>
+    /// Следующий такт общего слайдшоу списка, карточек и обложки правой панели.
+    /// Окно "Подробнее" живёт своей жизнью: кадры в нём листаются только вручную.
+    /// Такт лишь перерисовывает видимые медиа, не пересобирая строки, счётчики
+    /// и кнопки страниц.
+    /// </summary>
     private void AdvanceMediaShow()
     {
         if (_closing || IsDisposed)
@@ -1565,27 +1767,50 @@ public sealed partial class MainForm
             return;
         }
         _mediaTick++;
-        if (_viewMode == "list")
+        _mapView?.RefreshMediaFrame();
+        RefreshDetailMedia();
+    }
+
+    /// <summary>Меняет только картинку обложки в правой панели, не трогая подписи и раскладку.</summary>
+    private void RefreshDetailMedia()
+    {
+        if (_detailBody is null || _detailBody.IsDisposed || _viewMode != "list")
         {
-            RequestFrame();
+            return;
         }
-        else
+        var view = _detailView;
+        if (view is null || view.Cover.IsDisposed || !_state.Maps.ContainsKey(view.Pid))
         {
-            _mapView?.Invalidate();
+            return;
         }
-        RefreshDetailPanel();
-        foreach (var window in _detailWindows.Values)
+        var image = GetDisplayImage(view.Pid, DetailContentWidth, 220);
+        if (!ReferenceEquals(view.Cover.Image, image))
         {
-            if (!window.IsDisposed)
-            {
-                window.AdvanceMediaShow();
-            }
+            view.Cover.Image = image;
         }
+    }
+
+    // Канонический размер растрового кэша: маленькие миниатюры списка точные,
+    // остальные округляются вверх до шага 64 px с сохранением пропорций.
+    internal static Size CanonicalRenderSize(int width, int height)
+    {
+        width = Math.Max(1, width);
+        height = Math.Max(1, height);
+        if (width <= 96 && height <= 96)
+        {
+            return new Size(width, height);
+        }
+        const int step = 64;
+        int canonicalWidth = ((width + step - 1) / step) * step;
+        int canonicalHeight = Math.Max(1, (int)Math.Round(height * (double)canonicalWidth / width));
+        return new Size(canonicalWidth, canonicalHeight);
     }
 
     /// <summary>
     /// Текущее изображение карты для списка, карточек и правой панели. Если обложки нет или
-    /// подошёл её такт, показываются встроенные кадры и радар; все изображения вписываются в размер.
+    /// подошёл её такт, показываются встроенные кадры и радар. Декодирование и
+    /// масштабирование идут в фоне, а UI тем временем показывает предыдущий кадр
+    /// или заглушку: перетаскивание рамки и ротация не подвешивают интерфейс.
     /// </summary>
     internal Image? GetDisplayImage(string pid, int width, int height)
     {
@@ -1593,62 +1818,214 @@ public sealed partial class MainForm
         {
             return null;
         }
+        // Во время перетаскивания рамки размеры меняются на каждый пиксель.
+        // Округляем запрос вверх до нескольких канонических размеров, чтобы
+        // не декодировать и не держать в памяти сотни почти одинаковых растров.
+        var canonical = CanonicalRenderSize(width, height);
+        width = canonical.Width;
+        height = canonical.Height;
         var frames = MediaFrames(pid);
         if (frames.Count == 0)
         {
             return null;
         }
         var frame = frames[_mediaTick % frames.Count];
-        if (frame.Kind == 0)
-        {
-            return GetThumbnail(pid, width, height);
-        }
-        LocalMapImage? data = null;
-        var media = _embeddedMedia.GetValueOrDefault(pid);
-        if (media is not null)
-        {
-            data = frame.Kind == 1
-                ? media.Screenshots.ElementAtOrDefault(frame.Index)
-                : media.Radars.ElementAtOrDefault(frame.Index);
-        }
-        if (data is null)
-        {
-            return null;
-        }
         string key = $"{pid}|{frame.Kind}|{frame.Index}|{width}x{height}";
         if (_mediaRenderCache.TryGetValue(key, out var cached))
         {
             return cached;
         }
+        // Пока новый кадр или размер готовится, показываем уже готовый кадр той
+        // же карты и размера. Он слегка растянется на несколько пикселей, зато
+        // перерисовка остаётся мгновенной.
+        var fallback = FindRenderedFallback(pid, width, height) ?? FindAnyRenderedFallback(pid);
+        // Во время активного перетаскивания рамки новые растры не запускаем:
+        // рисуем уже готовый кадр этой карты, растянутый под текущий размер.
+        if (_resizeRenderPending && Environment.TickCount64 - _lastResizeTick < ResizeSettleMs)
+        {
+            return fallback;
+        }
+        string? coverPath = null;
+        LocalMapImage? data = null;
+        if (frame.Kind == 0)
+        {
+            coverPath = Storage.ExistingImagePath(_paths, pid);
+            if (coverPath is null)
+            {
+                return fallback;
+            }
+        }
+        else
+        {
+            var media = _embeddedMedia.GetValueOrDefault(pid);
+            data = frame.Kind == 1
+                ? media?.Screenshots.ElementAtOrDefault(frame.Index)
+                : media?.Radars.ElementAtOrDefault(frame.Index);
+            if (data is null)
+            {
+                return fallback;
+            }
+        }
+        int epoch = _mediaEpoch;
+        string prepKey = $"{epoch}|{key}";
+        if (_mediaPreparing.Add(prepKey))
+        {
+            ScheduleMediaRender(prepKey, frame, coverPath, data, width, height, key, epoch);
+        }
+        return fallback;
+    }
+
+    // Любой готовый растер той же карты и размера - временная замена до прихода нового.
+    private Bitmap? FindRenderedFallback(string pid, int width, int height)
+    {
+        string prefix = pid + "|";
+        string suffix = $"|{width}x{height}";
+        foreach (var pair in _mediaRenderCache)
+        {
+            if (pair.Key.StartsWith(prefix, StringComparison.Ordinal) &&
+                pair.Key.EndsWith(suffix, StringComparison.Ordinal) && pair.Value is not null)
+            {
+                return pair.Value;
+            }
+        }
+        return null;
+    }
+
+    // Запасной кадр той же карты другого канонического размера - только на время resize.
+    private Bitmap? FindAnyRenderedFallback(string pid)
+    {
+        string prefix = pid + "|";
+        foreach (var pair in _mediaRenderCache)
+        {
+            if (pair.Key.StartsWith(prefix, StringComparison.Ordinal) && pair.Value is not null)
+            {
+                return pair.Value;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Ставит отрисовку одного кадра в ограниченную очередь фоновых задач.</summary>
+    private void ScheduleMediaRender(string prepKey, MediaFrame frame, string? coverPath, LocalMapImage? data,
+        int width, int height, string key, int epoch)
+    {
+        _ = Task.Run(async () =>
+        {
+            Bitmap? bitmap = null;
+            try
+            {
+                await _renderGate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (epoch == Volatile.Read(ref _mediaEpoch))
+                    {
+                        bitmap = frame.Kind == 0
+                            ? (coverPath is null ? null : RenderCoverBitmap(coverPath, width, height))
+                            : RenderEmbeddedBitmap(data!, width, height);
+                    }
+                }
+                finally
+                {
+                    _renderGate.Release();
+                }
+            }
+            catch (Exception)
+            {
+                bitmap?.Dispose();
+                bitmap = null;
+            }
+            Bitmap? ready = bitmap;
+            PostToUi(() =>
+            {
+                _mediaPreparing.Remove(prepKey);
+                if (ready is null)
+                {
+                    return;
+                }
+                if (epoch != _mediaEpoch || _closing || IsDisposed)
+                {
+                    ready.Dispose();
+                    return;
+                }
+                StoreRenderedMedia(key, ready, width, height);
+                _mapView?.RefreshMediaFrame();
+                if (_detailView is not null && _detailView.Pid == key[..Math.Max(0, key.IndexOf('|'))])
+                {
+                    RefreshDetailMedia();
+                }
+            });
+        });
+    }
+
+    // Кладёт готовый растр в кэш, соблюдая бюджет памяти; старые ссылки отпускает GC.
+    private void StoreRenderedMedia(string key, Bitmap bitmap, int width, int height)
+    {
+        long cost = (long)width * height * 4;
+        if (_mediaRenderCache.Count > 480 || _mediaRenderBytes + cost > MediaRenderBudgetBytes)
+        {
+            _mediaRenderCache.Clear();
+            _mediaRenderCost.Clear();
+            _mediaRenderBytes = 0;
+        }
+        _mediaRenderCache[key] = bitmap;
+        _mediaRenderCost[key] = cost;
+        _mediaRenderBytes += cost;
+    }
+
+    // Вписывает встроенный кадр или радар в канонический размер на тёмном/светлом фоне.
+    private static Bitmap RenderEmbeddedBitmap(LocalMapImage data, int width, int height)
+    {
+        using var stream = new MemoryStream(data.Data, writable: false);
+        using var source = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: true);
+        var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
         try
         {
-            using var stream = new MemoryStream(data.Data, writable: false);
-            using var source = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: true);
-            var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
-            using (var graphics = Graphics.FromImage(bitmap))
-            {
-                graphics.Clear(data.Kind == LocalMediaKind.Radar && data.UseLightBackdrop
-                    ? Color.FromArgb(221, 229, 235)
-                    : Theme.Field);
-                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                graphics.CompositingQuality = CompositingQuality.HighQuality;
-                float scale = Math.Min(width / (float)source.Width, height / (float)source.Height);
-                float drawW = source.Width * scale;
-                float drawH = source.Height * scale;
-                graphics.DrawImage(source, new RectangleF((width - drawW) / 2f, (height - drawH) / 2f, drawW, drawH));
-            }
-            if (_mediaRenderCache.Count > 480)
-            {
-                // Старые растры отдаём сборщику мусора: PictureBox мог ещё держать один из них.
-                _mediaRenderCache.Clear();
-            }
-            _mediaRenderCache[key] = bitmap;
+            using var graphics = Graphics.FromImage(bitmap);
+            graphics.Clear(data.Kind == LocalMediaKind.Radar && data.UseLightBackdrop
+                ? Color.FromArgb(221, 229, 235)
+                : Theme.Field);
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            graphics.CompositingQuality = CompositingQuality.HighQuality;
+            float scale = Math.Min(width / (float)source.Width, height / (float)source.Height);
+            float drawW = source.Width * scale;
+            float drawH = source.Height * scale;
+            graphics.DrawImage(source, new RectangleF((width - drawW) / 2f, (height - drawH) / 2f, drawW, drawH));
             return bitmap;
         }
         catch (Exception)
         {
-            return null;
+            bitmap.Dispose();
+            throw;
+        }
+    }
+
+    // Читает обложку из кэша профиля и заполняет ею канонический прямоугольник.
+    private static Bitmap RenderCoverBitmap(string path, int width, int height)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using var source = Image.FromStream(stream);
+        var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+        try
+        {
+            using var graphics = Graphics.FromImage(bitmap);
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            graphics.CompositingQuality = CompositingQuality.HighQuality;
+            float scale = Math.Max(width / (float)source.Width, height / (float)source.Height);
+            float sourceW = width / scale;
+            float sourceH = height / scale;
+            float sourceX = (source.Width - sourceW) / 2f;
+            float sourceY = (source.Height - sourceH) / 2f;
+            graphics.DrawImage(source, new Rectangle(0, 0, width, height),
+                new RectangleF(sourceX, sourceY, sourceW, sourceH), GraphicsUnit.Pixel);
+            return bitmap;
+        }
+        catch (Exception)
+        {
+            bitmap.Dispose();
+            throw;
         }
     }
 
@@ -1659,6 +2036,9 @@ public sealed partial class MainForm
         {
             return null;
         }
+        var canonical = CanonicalRenderSize(width, height);
+        width = canonical.Width;
+        height = canonical.Height;
         string? path = Storage.ExistingImagePath(_paths, pid);
         if (path is null)
         {
@@ -1699,21 +2079,17 @@ public sealed partial class MainForm
                 graphics.DrawImage(source, new Rectangle(0, 0, width, height),
                     new RectangleF(sourceX, sourceY, sourceW, sourceH), GraphicsUnit.Pixel);
             }
-            if (_thumbCache.Count > 320)
+            long cost = (long)width * height * 4;
+            if (_thumbCache.Count > 320 || _thumbCacheBytes + cost > ThumbCacheBudgetBytes)
             {
-                // Не освобождаем изображение, которое прямо сейчас показывает обложка:
-                // иначе PictureBox мог бы перерисоваться уже disposed-картинкой.
-                var shown = _detailView is not null && !_detailView.Cover.IsDisposed ? _detailView.Cover.Image : null;
-                foreach (var item in _thumbCache.Values)
-                {
-                    if (!ReferenceEquals(item.Image, shown))
-                    {
-                        item.Image.Dispose();
-                    }
-                }
+                // Не освобождаем принудительно: эти же растры могут показывать
+                // правая панель, карточки и галерея подробностей. Ссылки уходят
+                // сборщику мусора, а занятые изображения освободятся после смены кадра.
                 _thumbCache.Clear();
+                _thumbCacheBytes = 0;
             }
             _thumbCache[key] = (bitmap, mtime);
+            _thumbCacheBytes += cost;
             return bitmap;
         }
         catch
@@ -1727,16 +2103,12 @@ public sealed partial class MainForm
     {
         InvalidateEmbeddedMedia(pid);
         string prefix = pid + "|";
-        var shown = _detailView is not null && !_detailView.Cover.IsDisposed ? _detailView.Cover.Image : null;
         foreach (var key in _thumbCache.Keys.Where(item => item.StartsWith(prefix, StringComparison.Ordinal)).ToList())
         {
             var image = _thumbCache[key].Image;
-            // Показанную обложку заменит ближайшее обновление панели; её
-            // освободит сборщик мусора, а не dispose под работающим PictureBox.
-            if (!ReferenceEquals(image, shown))
-            {
-                image.Dispose();
-            }
+            // Не вызываем Dispose: ту же обложку может показывать окно подробностей.
+            // После удаления из кэша ссылку освободит сборщик мусора.
+            _thumbCacheBytes = Math.Max(0, _thumbCacheBytes - (long)image.Width * image.Height * 4);
             _thumbCache.Remove(key);
         }
     }
@@ -2053,7 +2425,7 @@ public sealed partial class MainForm
         };
         Add(view.Names, 0);
 
-        view.DataLines = new Label[3];
+        view.DataLines = new Label[4];
         for (int index = 0; index < view.DataLines.Length; index++)
         {
             view.DataLines[index] = MakeDetailLabel(Theme.Small, Theme.Sub);
@@ -2128,6 +2500,14 @@ public sealed partial class MainForm
         string authorText = map.InfoBacked
             ? $"{Tr("game")}: {MapGames.Label(map.Game)}"
             : $"{Tr("author")}: {(string.IsNullOrEmpty(map.Author) ? "…" : map.Author)}";
+        if (!map.InfoBacked)
+        {
+            var coauthors = map.Coauthors.Where(name => !string.IsNullOrWhiteSpace(name)).ToList();
+            if (coauthors.Count > 0)
+            {
+                authorText += $"\n{Tr("coauthors")}: {string.Join(", ", coauthors)}";
+            }
+        }
         SetDetailLabel(view.Author, authorText, Theme.Sub, Theme.Body, width);
 
         string selectedName = SelectedMapName(pid);
@@ -2164,9 +2544,18 @@ public sealed partial class MainForm
         UpdateDetailNames(view, map, pid, selectedName, width);
 
         var lines = DetailDataLines(map, includeAdded: false);
-        for (int index = 0; index < view.DataLines.Length && index < lines.Count; index++)
+        for (int index = 0; index < view.DataLines.Length; index++)
         {
-            SetDetailLabel(view.DataLines[index], lines[index], Theme.Sub, Theme.Small, width);
+            var label = view.DataLines[index];
+            bool visible = index < lines.Count;
+            if (label.Visible != visible)
+            {
+                label.Visible = visible;
+            }
+            if (visible)
+            {
+                SetDetailLabel(label, lines[index], Theme.Sub, Theme.Small, width);
+            }
         }
         string note = NoteFor(map, state);
         SetOptionalDetailLabel(view.Note, note, Theme.Upd, Theme.Small, width, note.Length > 0);

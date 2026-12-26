@@ -169,7 +169,8 @@ public static class EmojiText
     /// Рисует строку с вертикальным центрированием: обычные куски шрифтом кнопки, эмодзи -
     /// Segoe UI Emoji. При нехватке ширины ставит многоточие, как прежняя кнопка.
     /// </summary>
-    public static void Draw(Graphics graphics, string? text, Font baseFont, Rectangle rect, Color color, bool ellipsis)
+    public static void Draw(Graphics graphics, string? text, Font baseFont, Rectangle rect, Color color, bool ellipsis,
+        bool center = false)
     {
         if (string.IsNullOrEmpty(text) || rect.Width <= 0 || rect.Height <= 0)
         {
@@ -177,6 +178,16 @@ public static class EmojiText
         }
         var emojiFont = EmojiFont(baseFont);
         int x = rect.X;
+        if (center)
+        {
+            // Для одиночных значков (кнопка эмодзи, варианты выбора) центрируем
+            // цветные растры по ширине кнопки; длинные подписи групп идут слева.
+            int total = MeasureContentWidth(graphics, text, baseFont, emojiFont);
+            if (total <= rect.Width)
+            {
+                x += (rect.Width - total) / 2;
+            }
+        }
         bool clipped = false;
         foreach (var segment in Segments(text))
         {
@@ -245,8 +256,46 @@ public static class EmojiText
         }
     }
 
+    // Суммарная ширина строки для центрирования: цветные растры + обычные куски.
+    private static int MeasureContentWidth(Graphics graphics, string text, Font baseFont, Font emojiFont)
+    {
+        int total = 0;
+        foreach (var segment in Segments(text))
+        {
+            if (segment.Emoji)
+            {
+                var elements = StringInfo.GetTextElementEnumerator(segment.Text);
+                while (elements.MoveNext())
+                {
+                    string element = elements.GetTextElement();
+                    Bitmap? colored = ColoredBitmap(element, baseFont, graphics.DpiY);
+                    if (colored is not null)
+                    {
+                        total += colored.Width;
+                    }
+                    else
+                    {
+                        total += TextRenderer.MeasureText(graphics, element, emojiFont,
+                            new Size(int.MaxValue, int.MaxValue), MeasureFlags).Width;
+                    }
+                }
+            }
+            else
+            {
+                total += TextRenderer.MeasureText(graphics, segment.Text, baseFont,
+                    new Size(int.MaxValue, int.MaxValue), MeasureFlags).Width;
+            }
+        }
+        return total;
+    }
+
     // Цветной растровый значок одной графемы из векторных слоёв Segoe UI Emoji.
     // Результат кэшируется по графеме и физическому размеру шрифта в пикселях.
+    internal static Bitmap? GetColoredBitmap(Graphics graphics, string element, Font baseFont)
+    {
+        return ColoredBitmap(element, baseFont, graphics.DpiY);
+    }
+
     private static Bitmap? ColoredBitmap(string element, Font baseFont, float dpi)
     {
         float pixelSize = (float)Math.Round(baseFont.SizeInPoints * dpi / 72.0, 2);

@@ -15,10 +15,10 @@
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <ApplicationDefaultFont>Segoe UI, 9pt</ApplicationDefaultFont>
-    <Version>1.1.5</Version>
-    <FileVersion>1.1.5.0</FileVersion>
-    <AssemblyVersion>1.1.5.0</AssemblyVersion>
-    <InformationalVersion>1.1.5</InformationalVersion>
+    <Version>1.1.8</Version>
+    <FileVersion>1.1.8.0</FileVersion>
+    <AssemblyVersion>1.1.8.0</AssemblyVersion>
+    <InformationalVersion>1.1.8</InformationalVersion>
     <Product>NiceSlop: map manager</Product>
     <Company>laska magic</Company>
     <Copyright>Copyright (c) 2026 laska magic</Copyright>
@@ -33,6 +33,8 @@
     <RuntimeIdentifier Condition="'$(Configuration)' == 'Release'">win-x64</RuntimeIdentifier>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- Аудит уязвимостей NuGet требует сети на каждой сборке и не влияет на код. -->
+    <NuGetAudit>false</NuGetAudit>
     <!-- Отдельный WPF-проект рендера эмодзи собирается сам и не входит в glob основного проекта. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);emoji\**</DefaultItemExcludes>
   </PropertyGroup>
@@ -51,5 +53,43 @@
     <PackageReference Include="ValveResourceFormat" Version="20.1.7467" />
     <ProjectReference Include="emoji\NiceSlop.EmojiRender.csproj" />
   </ItemGroup>
+
+  <!--
+    Цветные эмодзи (включая ZWJ-семьи и тона кожи) рисует Emoji.Wpf через WPF.
+    Его статический XAML-ресурс Win10Flags/Win11Flags (ResourceDictionary и BAML)
+    требует PresentationFramework и System.Xaml: без них первый же вызов
+    RenderEmoji падал с TypeInitializationException, ColorEmoji возвращал null,
+    и кнопки групп откатывались на монохромный GDI. Поэтому эти две сборки
+    оставляем. Флаги дополнительно есть в flags.dat.gz, а лишние XPS/ReachFramework,
+    Ribbon, UI Automation, темы и XAML-ресурсы оформления в exe не кладём.
+  -->
+  <Target Name="RemoveUnusedWpfFromSingleFile" AfterTargets="_ComputeFilesToBundle"
+          Condition="'$(PublishSingleFile)' == 'true'">
+    <ItemGroup>
+      <_FilesToBundle Remove="@(_FilesToBundle)"
+          Condition="'%(Filename)%(Extension)' == 'ReachFramework.dll'
+            Or '%(Filename)%(Extension)' == 'System.Windows.Controls.Ribbon.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationUI.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework.Fluent.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework.Luna.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework.Aero.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework.Aero2.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework.AeroLite.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework.Royale.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework.Classic.dll'
+            Or '%(Filename)%(Extension)' == 'UIAutomationClient.dll'
+            Or '%(Filename)%(Extension)' == 'UIAutomationClientSideProviders.dll'
+            Or '%(Filename)%(Extension)' == 'UIAutomationTypes.dll'
+            Or '%(Filename)%(Extension)' == 'UIAutomationProvider.dll'
+            Or '%(Filename)%(Extension)' == 'System.Windows.Input.Manipulations.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework-SystemCore.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework-SystemData.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework-SystemDrawing.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework-SystemXml.dll'
+            Or '%(Filename)%(Extension)' == 'PresentationFramework-SystemXmlLinq.dll'
+            Or '%(Filename)%(Extension)' == 'System.Windows.Presentation.dll'
+            Or '%(Filename)%(Extension)' == 'System.Windows.dll'" />
+    </ItemGroup>
+  </Target>
 
 </Project>

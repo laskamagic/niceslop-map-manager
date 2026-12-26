@@ -1,12 +1,12 @@
-# NiceSlop: map manager v1.1.5 - авторы, кредиты и лицензия
+# NiceSlop: map manager v1.1.8 - автор, кредиты и лицензия
 
-NiceSlop: map manager - бесплатная и свободная программа. Версия v1.1.5.
+NiceSlop: map manager - бесплатная и свободная программа. Версия v1.1.8.
 
 Галерея карты работает на [Source 2 Viewer](https://s2v.app) ([ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat)).
 
-## Авторы
+## Автор
 
-- **laska magic** (Discord: laskamagic) - идея, требования, проверка.
+- **laska magic** (Discord: laskamagic) - автор программы. Иконка `icon.png`, `icon.ico` нарисована специально для проекта.
 
 ## Лицензия
 
@@ -16,14 +16,14 @@ NiceSlop: map manager - бесплатная и свободная програ�
 
 | Название | Для чего используется | Лицензия |
 |---|---|---|
-| .NET 10 (Microsoft.NETCore.App) | среда выполнения | MIT |
-| Windows Forms (Microsoft.WindowsDesktop.App) | графический интерфейс | MIT |
-| Windows Presentation Foundation (Microsoft.WindowsDesktop.App.WPF) | векторные цветные эмодзи в кнопках групп | MIT |
+| .NET 10 (Microsoft.NETCore.App) | среда выполнения .NET | MIT |
+| Windows Forms (Microsoft.WindowsDesktop.App) | графический интерфейс программы | MIT |
+| Windows Presentation Foundation (Microsoft.WindowsDesktop.App.WPF) | отрисовка цветных эмодзи | MIT |
 | System.Text.Json | чтение и запись JSON | MIT |
-| System.Net.Http | сетевые запросы | MIT |
+| System.Net.Http | сетевые запросы по HTTP | MIT |
 | System.IO.Compression | работа с zip-архивами | MIT |
-| System.Drawing | обложки, значки и отрисовка интерфейса | MIT |
-| Emoji.Wpf 0.3.4 | цветные векторные слои шрифта Segoe UI Emoji, включая флаги, тон кожи и семейные ZWJ-последовательности | WTFPL |
+| System.Drawing | обложки и отрисовка интерфейса | MIT |
+| Emoji.Wpf 0.3.4 | цветные эмодзи и флаги | WTFPL |
 | Typography.OpenFont, Typography.GlyphLayout | чтение и раскладка глифов в составе Emoji.Wpf | MIT |
 | ValveResourceFormat (Source 2 Viewer) | чтение VPK и декодирование встроенных кадров и радара Source 2 | MIT |
 | ValvePak | чтение архивов VPK | MIT |
@@ -36,7 +36,6 @@ NiceSlop: map manager - бесплатная и свободная програ�
 ## Инструменты
 
 - **DeepSeek AI** - инструмент для помощи с кодом и документацией. Автором NiceSlop: map manager не является.
-- Программа переписана на C# при участии уставшей нейронки.
 
 ## Steam, карты и превью
 
@@ -45,26 +44,9 @@ NiceSlop: map manager - бесплатная и свободная програ�
 - **Карты и их превью** берутся из Steam Workshop и принадлежат их авторам. Кадры и радар в галерее - изображения, которые автор карты упаковал в её VPK; права на них остаются у авторов.
 - Названия CS2, Steam и Steam Workshop используются только для описания совместимости. NiceSlop: map manager не является официальным продуктом Valve.
 
-## Картинки и иконка
-
-- Иконка NiceSlop: map manager (`icon.png`, `icon.ico`) нарисована специально для проекта.
-- Шрифты Segoe UI и Consolas - системные шрифты Windows; в архив они не вложены.
-
-## Языки интерфейса
-
-- В программу встроены русский и английский языки. Других языков в комплекте нет.
-- Пользовательские переводы: файлы `*.json` лежат в `%LOCALAPPDATA%\NiceSlop\languages`. При первом запуске программа создаёт там `readme.txt` с инструкцией и шаблон `_template.json`.
-- Пользовательские языки делают люди, а не авторы NiceSlop: map manager; в поставку и в архив релиза они не входят. Встроенные русский и английский языки удалить нельзя, а файлы с кодами `ru` и `en` могут их дополнять.
-
-## Что не входит в поставку
-
-`settings.json`, `config.json`, `cache/`, `temp_downloads/`, `tools/`, `logs/`, `icons/`, `languages/` и временные файлы не входят в архив релиза. Пользовательские группы хранятся в `settings.json`, очередь загрузок - только в памяти и тоже не входит в поставку.
-
-Файлы `readme.md`, `credits.md` и `license` входят в exe. При каждом запуске программы их актуальные копии сохраняются рядом с `settings.json` в `%LOCALAPPDATA%\NiceSlop`.
-
 ## ValveResourceFormat (Source 2 Viewer)
 
-ValveResourceFormat - библиотека с открытым исходным кодом для разбора форматов Source 2. NiceSlop: map manager использует её для чтения VPK, декодирования встроенных в карту текстур и получения изображений галереи. Исходники: https://github.com/ValveResourceFormat/ValveResourceFormat , сайт: https://s2v.app .
+Исходники: https://github.com/ValveResourceFormat/ValveResourceFormat, сайт: https://s2v.app.
 
 The MIT License (MIT)
 
@@ -78,7 +60,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## Emoji.Wpf и цветные эмодзи
 
-GDI и GDI+ рисуют Segoe UI Emoji только монохромным контуром, а региональные индикаторы флагов - буквами. Для кнопок групп NiceSlop: map manager получает цветные векторные слои шрифта через открытую библиотеку [Emoji.Wpf](https://github.com/samhocevar/emoji.wpf) (Sam Hocevar) и WPF, после чего рисует готовые цветные значки в обычной кнопке Windows Forms. Emoji.Wpf распространяется по лицензии WTFPL версии 2; в пакет входят Typography.OpenFont и Typography.GlyphLayout под лицензией MIT. Шрифт Segoe UI Emoji - системный компонент Windows и в поставку не вложен.
+Цветные эмодзи в кнопках строятся библиотекой [Emoji.Wpf](https://github.com/samhocevar/emoji.wpf) (Sam Hocevar) по лицензии WTFPL версии 2. Шрифты Segoe UI Emoji, Segoe UI и Consolas - системные компоненты Windows и в поставку не вложены.
 
 ```text
 DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE

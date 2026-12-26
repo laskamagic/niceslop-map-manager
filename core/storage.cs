@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -49,9 +50,6 @@ public sealed class RuntimePaths
     // Журналы logs.
     public string Logs { get; }
 
-    // Значки icons.
-    public string Icons { get; }
-
     // Старый файл config.json в каталоге данных - только резервное чтение настроек.
     public string LegacyConfig { get; }
 
@@ -83,7 +81,6 @@ public sealed class RuntimePaths
         TempDownloads = Path.Combine(baseDir, "temp_downloads");
         Tools = Path.Combine(baseDir, "tools");
         Logs = Path.Combine(baseDir, "logs");
-        Icons = Path.Combine(baseDir, "icons");
         LegacyConfig = Path.Combine(baseDir, "config.json");
         Languages = Path.Combine(baseDir, "languages");
         MapsDir = Path.Combine(baseDir, "maps");
@@ -95,7 +92,8 @@ public sealed class RuntimePaths
     /// <summary>
     /// Выбирает и создаёт каталоги данных. Приоритет: непустой baseOverride -> переменная
     /// NICESLOP_HOME -> %LOCALAPPDATA%\NiceSlop (на Windows). Создаются cache,
-    /// cache/images, temp_downloads, tools, logs, icons и languages.
+    /// cache/images, temp_downloads, tools, logs и languages. Устаревшая пустая
+    /// папка icons от прежних версий удаляется: программа её не использует.
     /// </summary>
     public static RuntimePaths Discover(string? baseOverride = null)
     {
@@ -137,9 +135,27 @@ public sealed class RuntimePaths
         Directory.CreateDirectory(paths.TempDownloads);
         Directory.CreateDirectory(paths.Tools);
         Directory.CreateDirectory(paths.Logs);
-        Directory.CreateDirectory(paths.Icons);
         Directory.CreateDirectory(paths.Languages);
+        RemoveUnusedIcons(paths);
         return paths;
+    }
+
+    // Папка icons ничего не хранила и не использовалась. Удаляем её, только если
+    // она пуста: чужие файлы, случайно положенные туда пользователем, не трогаем.
+    private static void RemoveUnusedIcons(RuntimePaths paths)
+    {
+        try
+        {
+            string legacy = Path.Combine(paths.Base, "icons");
+            if (Directory.Exists(legacy) && !Directory.EnumerateFileSystemEntries(legacy).Any())
+            {
+                Directory.Delete(legacy);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // Недоступную папку прошлой версии не удалось убрать - работе она не мешает.
+        }
     }
 }
 
@@ -154,6 +170,7 @@ public sealed class DocumentSyncReport
     public List<string> Missing { get; set; } = new();
     public List<string> Failed { get; set; } = new();
     public List<string> Errors { get; set; } = new();
+    public List<string> Preserved { get; set; } = new();
 }
 
 /// <summary>
@@ -165,6 +182,24 @@ public static class Storage
 {
     // Имена документов, которые копируются из встроенных ресурсов рядом с settings.json.
     public static readonly string[] DocumentNames = { "readme.md", "credits.md", "license" };
+
+    // SHA-256 документов, которые прошлые версии сами записали в папку хранения.
+    // Такой файл можно безопасно обновить; файл с другим содержимым считается
+    // пользовательским и не перезаписывается.
+    private static readonly HashSet<string> GeneratedDocumentHashes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "B59D4E87589F0E51E99A94D2433DB37985652277AE913ADECB96D89D3CBE11CA", // readme.md v1.1.5
+        "AFD6FB249B4AEEF6D3A6FEAD9454AEE697DAC577B1DD0CABFED61C41DB01F4B2", // credits.md v1.1.5
+        "4E31E80686A837071F32FAD955E993F36E877EAE1F0ECAD82A52158328DDEDCD", // license v1.1.5
+        "6595AD4E4F5B0923D0CF4EA90CA00A5770F252BFF6540601AD49FFA610C19207", // readme.md v1.1.6
+        "45672CBD14320A04056BB518E9833323206D2C4054CEAE2110AE77E0663D0EB3", // credits.md v1.1.6
+        "312ECBFD8497C7F36A7A2E807A025FD7546EB4089C676613A7FB4B60DF13AE4C", // readme.md v1.1.7
+        "92230155C3C22047EC56971EEA22FC3C1D148D994F8137BE8B5AFD64C7E6A9CE", // credits.md v1.1.7
+    };
+
+    private static readonly object GeneratedHashGate = new();
+
+    private static string DocumentHash(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
 
     // Кодировка UTF-8 без BOM для всех файлов приложения.
     private static readonly UTF8Encoding Utf8NoBom = new(false);
@@ -281,16 +316,37 @@ public static class Storage
             var temporary = destination + "." + Environment.ProcessId + ".tmp";
             try
             {
-                // 2. Совпадающие байты - ничего не пишем.
-                if (File.Exists(destination) && File.ReadAllBytes(destination).AsSpan().SequenceEqual(data))
+                // 2. Совпадающие байты - ничего не пишем. Существующий документ,
+                // отличающийся от встроенного и не являющийся копией прошлой
+                // версии, мог отредактировать пользователь: его не затираем.
+                byte[]? existing = File.Exists(destination) ? File.ReadAllBytes(destination) : null;
+                if (existing is not null && existing.AsSpan().SequenceEqual(data))
                 {
                     report.Unchanged.Add(name);
                     continue;
+                }
+                if (existing is not null)
+                {
+                    string existingHash = DocumentHash(existing);
+                    bool generated;
+                    lock (GeneratedHashGate)
+                    {
+                        generated = GeneratedDocumentHashes.Contains(existingHash);
+                    }
+                    if (!generated)
+                    {
+                        report.Preserved.Add(name);
+                        continue;
+                    }
                 }
                 // 3. Атомарная замена: сначала временный файл, затем Move с перезаписью.
                 Directory.CreateDirectory(paths.Base);
                 File.WriteAllBytes(temporary, data);
                 File.Move(temporary, destination, overwrite: true);
+                lock (GeneratedHashGate)
+                {
+                    GeneratedDocumentHashes.Add(DocumentHash(data));
+                }
                 report.Updated.Add(name);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
@@ -523,7 +579,11 @@ public static class Storage
         marker.VersionTs = versionTs;
         marker.LocalTs = versionTs;
         marker.LocalSrc = "download marker";
-        marker.DlWsTs = wsUpdated;
+        string sourceKind = (downloadSource ?? "").Trim().ToLowerInvariant();
+        // Только SteamCMD знает настоящую версию Workshop скачанной сборки.
+        // Для zip-архивов Yandex/web параметр wsUpdated раньше был датой
+        // текущего Workshop и делал старый архив "актуальным".
+        marker.DlWsTs = sourceKind == "steam" ? wsUpdated : null;
         marker.DownloadedAt = downloadedAt ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         marker.Archive = archiveName;
         marker.SourceUrl = sourceUrl ?? "";
@@ -920,6 +980,11 @@ public static class Storage
                 // автор, фильтр источников и удаление по ID Workshop.
                 info.InfoBacked = IsGameLocalDocument(info);
                 info.InfoError = "";
+                if ((info.DownloadSource ?? "").Trim().ToLowerInvariant() is "yandex" or "web")
+                {
+                    // Чистим старый ошибочный штамп версии Workshop у архивных загрузок.
+                    info.DlWsTs = null;
+                }
                 state.Maps[info.Id] = info;
             }
         }

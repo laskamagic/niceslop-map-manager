@@ -108,7 +108,7 @@ public sealed class MapView : Control
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string EmptySubtitle { get; set; } = "";
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public string NoPreviewText { get; set; } = "no preview";
+    public string NoPreviewText { get; set; } = "No preview";
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string BrandText { get; set; } = "NICESLOP: MAP MANAGER";
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -127,7 +127,7 @@ public sealed class MapView : Control
         BackColor = Theme.Bg;
         TabStop = true;
         Cursor = Cursors.Default;
-        AccessibleName = "Список карт";
+            AccessibleName = "Map list";
     }
 
     private float DpiScale => DeviceDpi / 96f;
@@ -285,6 +285,15 @@ public sealed class MapView : Control
     {
         _hover = null;
         Invalidate();
+    }
+
+    /// <summary>Перерисовывает видимые строки или плитки после смены кадра слайдшоу.</summary>
+    public void RefreshMediaFrame()
+    {
+        if (!IsDisposed)
+        {
+            Invalidate();
+        }
     }
 
     /// <summary>Вычисляет ширину плитки и количество столбцов для текущей ширины.</summary>
@@ -477,7 +486,9 @@ public sealed class MapView : Control
 
             // Миниатюра текущего медиа карты: обложка, кадр или радар.
             var thumbRect = new RectangleF(x + 48f, y + 10f, 88f, RowHeight - 20f);
-            Image? preview = row.Preview ?? ThumbnailProvider?.Invoke(row.Id, 88, (int)thumbRect.Height);
+            // Провайдер берёт текущий кадр слайдшоу; row.Preview остаётся запасным
+            // вариантом, если список используется без живого провайдера.
+            Image? preview = ThumbnailProvider?.Invoke(row.Id, 88, (int)thumbRect.Height) ?? row.Preview;
             if (preview is not null)
             {
                 var oldMode = g.InterpolationMode;

@@ -71,7 +71,54 @@ public sealed partial class MainForm
     /// <summary>Ставит одну карту в очередь на скачивание или обновление.</summary>
     internal void QueueOne(string pid)
     {
-        if (!_state.Maps.TryGetValue(pid, out var map) || map.Cloud is null || !CanDownload(pid))
+        if (!_state.Maps.TryGetValue(pid, out var map) || IsBusy(pid))
+        {
+            return;
+        }
+        var sources = AvailableDownloadSources(pid);
+        if (sources.Count == 0)
+        {
+            return;
+        }
+        // Для обновления первым и акцентным идёт SteamCMD. Для новой установки
+        // первым показываем основной источник, из которого карта пришла в список.
+        if (map.Installed && sources.Remove("steam"))
+        {
+            sources.Insert(0, "steam");
+        }
+        else if (!map.Installed)
+        {
+            string primary = NormalizeSource(map.Cloud?.Source);
+            if (primary.Length > 0 && sources.Remove(primary))
+            {
+                sources.Insert(0, primary);
+            }
+        }
+        string chosen = sources[0];
+        if (sources.Count > 1)
+        {
+            var labels = new List<DialogChoice>();
+            foreach (string source in sources)
+            {
+                string key = source switch
+                {
+                    "steam" => map.Installed ? "dl_choose_steam_update" : "dl_choose_steam",
+                    "yandex" => "dl_choose_yandex",
+                    _ => "dl_choose_web",
+                };
+                labels.Add(new DialogChoice(Tr(key), source));
+            }
+            string title = Tr(map.Installed ? "dl_choose_update_title" : "dl_choose_title");
+            string hint = Tr(map.Installed ? "dl_choose_update_hint" : "dl_choose_missing_hint");
+            string? answer = DarkDialog.ShowChoice(this, $"{MapTitleOf(map)}\n\n{hint}", title, labels, Tr("cancel"));
+            if (answer is null)
+            {
+                return;
+            }
+            chosen = answer;
+        }
+        var entry = BuildDownloadEntry(map, chosen);
+        if (entry is null || !CanDownloadFrom(pid, chosen))
         {
             return;
         }
@@ -84,14 +131,175 @@ public sealed partial class MainForm
             _batchCurrent = 0;
             _batchTotal = 1;
         }
-        var queued = Enqueue(pid, kind: "download", source: map.Cloud.Source);
+        var queued = Enqueue(pid, entry, kind: "download", source: chosen);
         if (queued is not null)
         {
             ShowDownloadQueue();
         }
     }
 
-    /// <summary>Ставит в очередь все отсутствующие и устаревшие карты выбранного источника.</summary>
+    /// <summary>
+    /// Скачивание карты CS2 по числовому Workshop ID через анонимный SteamCMD.
+    /// Карта не обязана быть в загруженном каталоге: после ввода ID для неё
+    /// создаётся запись, задание ставится в окно "Загрузки", а SteamCMD кладёт
+    /// файлы в выбранную папку 730. После установки карта появится в списке.
+    /// </summary>
+    internal void DownloadByIdViaSteamCmd()
+    {
+        string? raw = InputDialog.Prompt(this, Tr("id_dl_title"), Tr("id_dl_prompt"), "",
+            Tr("id_dl_ok"), Tr("cancel"), 512, "", compact: true);
+        if (raw is null)
+        {
+            return;
+        }
+        if (!TryParseWorkshopInput(raw, out string pid))
+        {
+            DarkDialog.Show(this, Tr("id_dl_invalid"), Tr("id_dl_title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_state.Config.WorkshopPath))
+        {
+            DarkDialog.Show(this, Tr("no_path"), Tr("id_dl_title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (_pending.Contains(pid) || _activePid == pid)
+        {
+            DarkDialog.Show(this, Tr("id_dl_already", ("id", pid)), Tr("id_dl_title"),
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (!_state.Maps.TryGetValue(pid, out var map))
+        {
+            map = CoreLib.NewMap(pid);
+            map.Game = MapGames.Cs2;
+            map.RawId = pid;
+            _state.Maps[pid] = map;
+        }
+        map.Game = MapGames.Cs2;
+        var entry = BuildDownloadEntry(map, "steam");
+        if (entry is null)
+        {
+            return;
+        }
+        if (!GuardCs2())
+        {
+            return;
+        }
+        // Запоминаем Steam-запись в каталоге, чтобы после перезапуска карта
+        // оставалась связанной с источником Steam / SteamCMD.
+        if (!_state.SourceCatalogs.TryGetValue("steam", out var steamCatalog) || steamCatalog is null)
+        {
+            steamCatalog = new Dictionary<string, CloudEntry>(StringComparer.Ordinal);
+            _state.SourceCatalogs["steam"] = steamCatalog;
+        }
+        steamCatalog[pid] = entry;
+        if (map.Cloud is null)
+        {
+            map.Cloud = entry;
+        }
+        TouchCache();
+        if (_activePid is null && _pending.Count == 0)
+        {
+            _batchCurrent = 0;
+            _batchTotal = 1;
+        }
+        var queued = Enqueue(pid, entry, kind: "download", source: "steam");
+        if (queued is null)
+        {
+            return;
+        }
+        Log(Tr("id_dl_queued", ("id", pid)));
+        RefreshGroupsPanel();
+        RequestFrame();
+        ShowDownloadQueue();
+    }
+
+    /// <summary>Проверяет, что введён именно числовой ID Workshop разумной длины.</summary>
+    internal static bool IsValidWorkshopId(string? value)
+    {
+        string text = (value ?? "").Trim();
+        return text.Length is >= 6 and <= 20 && text.All(char.IsDigit) &&
+               ulong.TryParse(text, System.Globalization.NumberStyles.None,
+                   System.Globalization.CultureInfo.InvariantCulture, out ulong parsed) && parsed > 0;
+    }
+
+    /// <summary>
+    /// Принимает числовой Workshop ID или ссылку Steam на карту мастерской:
+    /// steamcommunity.com/sharedfiles/filedetails/?id=..., /workshop/filedetails/?id=...,
+    /// steam://url/CommunityFilePage/... . Возвращает только числовой ID для SteamCMD.
+    /// </summary>
+    internal static bool TryParseWorkshopInput(string? value, out string id)
+    {
+        id = "";
+        string text = (value ?? "").Trim().Trim('"', '\'');
+        if (IsValidWorkshopId(text))
+        {
+            id = text;
+            return true;
+        }
+        if (text.Length < 10 || text.Any(char.IsWhiteSpace))
+        {
+            return false;
+        }
+        if (!text.Contains("://", StringComparison.Ordinal) &&
+            (text.StartsWith("steamcommunity.com/", StringComparison.OrdinalIgnoreCase) ||
+             text.StartsWith("www.steamcommunity.com/", StringComparison.OrdinalIgnoreCase)))
+        {
+            text = "https://" + text;
+        }
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+        if (uri.Scheme is "http" or "https")
+        {
+            string host = uri.Host;
+            if (!host.Equals("steamcommunity.com", StringComparison.OrdinalIgnoreCase) &&
+                !host.EndsWith(".steamcommunity.com", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            string path = uri.AbsolutePath.TrimEnd('/').ToLowerInvariant();
+            if (!path.EndsWith("/sharedfiles/filedetails", StringComparison.Ordinal) &&
+                !path.EndsWith("/workshop/filedetails", StringComparison.Ordinal))
+            {
+                return false;
+            }
+            foreach (string pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int equals = pair.IndexOf('=');
+                if (equals <= 0)
+                {
+                    continue;
+                }
+                string key = Uri.UnescapeDataString(pair[..equals]);
+                if (!key.Equals("id", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                string candidate = Uri.UnescapeDataString(pair[(equals + 1)..]);
+                if (IsValidWorkshopId(candidate))
+                {
+                    id = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (uri.Scheme.Equals("steam", StringComparison.OrdinalIgnoreCase))
+        {
+            string last = uri.AbsolutePath.Trim('/').Split('/').LastOrDefault() ?? "";
+            if (uri.AbsolutePath.Contains("CommunityFilePage", StringComparison.OrdinalIgnoreCase) &&
+                IsValidWorkshopId(last))
+            {
+                id = last;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Ставит в загрузки все отсутствующие и устаревшие карты из доступных источников; обновления приоритетно идут через SteamCMD.</summary>
     internal void UpdateAll()
     {
         bool source1Target = _state.Maps.Values.Any(map => map.Cloud is not null && map.Game is MapGames.Css or MapGames.Csgo);
@@ -101,10 +309,9 @@ public sealed partial class MainForm
             return;
         }
         var targets = _state.Maps.Values
-            .Where(map => map.Cloud is not null &&
+            .Where(map => !_pending.Contains(map.Id) && AvailableDownloadSources(map.Id).Count > 0 &&
                           CoreLib.StatusOf(map, _state.Config.SizeMatchPercent, _state.Config.SizeMatchMinBytes)
-                              is "missing" or "update" &&
-                          !_pending.Contains(map.Id))
+                              is "missing" or "update")
             .Select(map => map.Id)
             .ToList();
         if (targets.Count == 0)
@@ -122,7 +329,14 @@ public sealed partial class MainForm
         int added = 0;
         foreach (var pid in targets)
         {
-            if (Enqueue(pid, kind: "download") is not null)
+            var map = _state.Maps[pid];
+            // Обновление приоритетнее через SteamCMD; если Steam недоступен,
+            // берём основной источник карты или первый доступный.
+            string? source = map.Installed && CanDownloadFrom(pid, "steam")
+                ? "steam"
+                : (AvailableDownloadSources(pid).FirstOrDefault() ?? "");
+            var entry = source.Length > 0 ? BuildDownloadEntry(map, source) : null;
+            if (entry is not null && Enqueue(pid, entry, kind: "download", source: source) is not null)
             {
                 added++;
             }
@@ -602,7 +816,7 @@ public sealed partial class MainForm
             href = (entry.Url ?? "").Trim();
             if (!System.Text.RegularExpressions.Regex.IsMatch(href, @"^https?://", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             {
-                throw new InvalidOperationException("web catalog entry has no valid download link");
+            throw new InvalidOperationException(Tr("err_web_no_link"));
             }
         }
         else
@@ -801,7 +1015,7 @@ public sealed partial class MainForm
             }
             catch
             {
-                PostLog($"{pid}: не удалось удалить временный архив", LogLevel.Warn);
+                PostLog(Tr("log_temp_archive_delete_failed", ("pid", pid)), LogLevel.Warn);
             }
         }
         return marker;
@@ -862,7 +1076,7 @@ public sealed partial class MainForm
                 new[] { pid }, log: LogBackground, cancel: cancel).ConfigureAwait(false);
             if (!found.Contains(pid))
             {
-                throw new InvalidOperationException(errors.Count > 0 ? errors[^1] : "no map files from Steam");
+                throw new InvalidOperationException(errors.Count > 0 ? errors[^1] : Tr("err_steam_no_map_files"));
             }
             string installing = Tr("log_steamcmd_installing");
             PostToUi(() => SetStatus(installing));
@@ -880,7 +1094,7 @@ public sealed partial class MainForm
             {
                 if (!SteamCmd.InstalledMapReady(destination, pid))
                 {
-                    throw new InvalidOperationException("map files were not found after install");
+                    throw new InvalidOperationException(Tr("err_map_files_missing_after_install"));
                 }
                 marker = Storage.WriteDownloadMarker(_paths, installedFolder, pid, version, downloadedWorkshopTs,
                     mapName: "", sourceUrl: "steam", downloadSource: "steam", archiveName: null,
@@ -963,7 +1177,7 @@ public sealed partial class MainForm
         string prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!pid.All(char.IsDigit) || !target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
         {
-            DarkDialog.Show(this, "unsafe path", AppInfo.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            DarkDialog.Show(this, Tr("unsafe_path"), AppInfo.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
         if (!GuardCs2())
@@ -1419,16 +1633,22 @@ public sealed partial class MainForm
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+        string text;
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = doc, UseShellExecute = true });
-            Log(Tr("log_help_doc_open", ("name", name)));
+            text = File.ReadAllText(doc, System.Text.Encoding.UTF8);
         }
         catch (Exception error)
         {
             DarkDialog.Show(this, Tr("open_failed", ("err", error.Message)), AppInfo.AppName,
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
         }
+        // Документы из папки хранения открываются в собственной читалке:
+        // внешний просмотрщик Markdown может быть не назначен в системе.
+        Log(Tr("log_help_doc_open", ("name", name)));
+        using var viewer = new DocViewerForm(this, name, doc, text);
+        viewer.ShowDialog(this);
     }
 
     // ============================== дочерние окна ============================
@@ -1533,12 +1753,20 @@ public sealed partial class MainForm
 
     internal void ShowLog()
     {
-        if (FocusWindow(_logForm))
+        if (_logForm is not null && !_logForm.IsDisposed)
         {
+            if (_logForm.Visible)
+            {
+                FocusWindow(_logForm);
+                return;
+            }
+            // Окно уже прогрето и содержит все строки, включая добавленные после прогрева.
+            _logForm.Show(this);
+            _logForm.Activate();
             return;
         }
         _logForm = null;
-        Log(Tr("log_log_open"));
+        // Открытие журнала не журналируем: окно должно открываться мгновенно.
         var form = new LogForm(this);
         _logForm = form;
         PrepareOwned(form, "log", 840, 480, rememberPosition: true);

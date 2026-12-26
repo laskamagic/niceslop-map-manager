@@ -235,6 +235,7 @@ public enum FlatButtonKind
     Page,
     Item,
     Tab,
+    Emoji,
 }
 
 /// <summary>
@@ -250,9 +251,16 @@ public sealed class FlatButton : Button
     public Color BaseColor { get; private set; }
     public Color HoverColor { get; private set; }
 
+    /// <summary>Рисовать эмодзи в подписи цветными растрами (для кнопок выбора эмодзи).</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool ColorEmoji { get; set; }
+
     public FlatButton(string text, FlatButtonKind kind = FlatButtonKind.Normal)
     {
         _kind = kind;
+        // Двойная буферизация убирает мерцание при смене цвета и активности
+        // (кнопки страниц, вкладки, наведение).
+        DoubleBuffered = true;
         Text = text;
         UseVisualStyleBackColor = false;
         FlatStyle = FlatStyle.Flat;
@@ -319,6 +327,14 @@ public sealed class FlatButton : Button
                 TextAlign = ContentAlignment.MiddleCenter;
                 Padding = new Padding(18, 8, 18, 8);
                 Cursor = Cursors.Hand;
+                break;
+            case FlatButtonKind.Emoji:
+                // Клетка выбора эмодзи: тёмная плитка, цветной значок рисуется
+                // растром, при наведении подсвечивается фон.
+                BaseColor = Theme.Field;
+                HoverColor = Theme.CardHi;
+                ForeColor = Theme.Text;
+                Padding = new Padding(0);
                 break;
             default:
                 BaseColor = Theme.Btn;
@@ -431,6 +447,14 @@ public sealed class FlatButton : Button
             return;
         }
 
+        if (_kind == FlatButtonKind.Emoji)
+        {
+            BackColor = _hovered ? HoverColor : BaseColor;
+            ForeColor = Theme.Text;
+            Cursor = Cursors.Hand;
+            return;
+        }
+
         BackColor = _hovered ? HoverColor : BaseColor;
         ForeColor = _kind switch
         {
@@ -536,9 +560,10 @@ public sealed class FlatButton : Button
         // GDI-текст (TextRenderer) с ClearType - чёткий, без "зернистости" GDI+.
         // Кнопка группы с эмодзи рисуется по кускам: обычный текст прежним шрифтом,
         // эмодзи - шрифтом Segoe UI Emoji, иначе GDI показывал бы квадратики.
-        if (_kind == FlatButtonKind.Group && EmojiText.ContainsEmoji(Text))
+        if ((_kind == FlatButtonKind.Group || ColorEmoji) && EmojiText.ContainsEmoji(Text))
         {
-            EmojiText.Draw(pevent.Graphics, Text, Font, rect, ForeColor, ellipsis: true);
+            bool centered = _kind != FlatButtonKind.Group && _kind != FlatButtonKind.Item;
+            EmojiText.Draw(pevent.Graphics, Text, Font, rect, ForeColor, ellipsis: true, center: centered);
             return;
         }
         TextRenderer.DrawText(pevent.Graphics, Text, Font, rect, ForeColor, flags);
