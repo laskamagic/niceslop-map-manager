@@ -1,4 +1,4 @@
-# NiceSlop: map manager
+# NiceSlop: map manager (beta)
 
 Текущая версия: **v1.1.8**
 
@@ -33,21 +33,13 @@
 dotnet run --project NiceSlop\niceslop.csproj
 ```
 
-Один self-contained exe:
+Один exe:
 
 ```powershell
 dotnet publish NiceSlop\niceslop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
 ```
 
 Готовый файл - `dist\NiceSlop.exe`. Установленный .NET для запуска не нужен.
-
-## Контрольная сумма
-
-`NiceSlop.exe` для Windows x64, размер **74 995 007 байт**:
-
-```text
-SHA-256: 2EB651DB33631A3708FDBF9D5C52DEF74FE9EE2C27CA19946D9715F30898DE28
-```
 
 ## Лицензия
 
