@@ -8,11 +8,7 @@
 
 Все данные приложения хранятся в `%LOCALAPPDATA%\NiceSlop`:
 
-- `settings.json` - настройки, в том числе список папок поиска `search_paths` и исключённые папки `excluded_search_paths`. Метаданные карт туда не пишутся. Правь вручную только при закрытой программе.
-- `index.json` - единый индекс: авторы, профили, каталоги источников, локальный кэш Workshop и кэш проверки VPK (по пути, размеру и mtime).
 - `cache\images\` - превью карт.
-- `logs\` - журналы по датам.
-- `languages\` - встроенные файлы языков, `readme.txt` и шаблон `_template.json`.
 - `tools\` - SteamCMD после первого обращения.
 - `temp_downloads\` - временные загрузки.
 - `backups\install\...` - резервные копии файлов, заменённых при установке скачанных карт и архивов Source 1.
@@ -42,7 +38,7 @@ dotnet run --project tests\smoketests\smoketests.csproj
 dotnet publish NiceSlop\niceslop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
 ```
 
-Готовый файл - `dist\NiceSlop.exe`. Установленный .NET для запуска не нужен. В релиз входят `NiceSlop.exe`, `readme.md`, `credits.md`, `license`; в архив исходников - код, ресурсы, документы и тесты. `settings.json`, `config.json`, `cache/`, `temp_downloads/`, `tools/`, `logs/`, `languages/` и временные файлы пользователя в поставку не входят.
+Готовый файл - `dist\NiceSlop.exe`. Установленный .NET для запуска не нужен.
 
 ### Лицензия
 
