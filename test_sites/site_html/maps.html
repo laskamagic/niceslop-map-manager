@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NiceSlop test site: HTML</title>
+  <style>
+    body { margin: 0; padding: 40px; background: #1b1420; color: #f4e9f7; font: 16px/1.55 "Segoe UI", sans-serif; }
+    main { max-width: 900px; margin: 0 auto; }
+    h1 { margin: 0 0 10px; font-size: 28px; }
+    p { color: #c9b5d1; }
+    code { color: #f0abfc; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; margin-top: 24px; }
+    .card { padding: 18px; border: 1px solid #4a3355; border-radius: 12px; background: #241a2b; }
+    .card h2 { margin: 0 0 6px; font-size: 18px; }
+    .meta { color: #c9b5d1; font-size: 14px; }
+    .card a { display: inline-block; margin-top: 12px; padding: 9px 14px; border-radius: 8px; background: #a855f7; color: #160d1c; text-decoration: none; font-weight: 700; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Тестовый сайт: HTML</h1>
+  <p>Ссылка для приложения: <code>http://127.0.0.1:8782/maps.html</code></p>
+  <p>Приложение читает ссылки <code>&lt;a href&gt;</code> на zip-файлы, имя которых начинается с ID карты. В каталоге 5 карт из локальной папки 730. Ссылки на zip - заглушки и возвращают 404, чтобы случайно не заменить установленные карты.</p>
+  <div class="grid">
+    <article class="card">
+      <h2>ze_defense3002_p</h2>
+      <div class="meta">ID 3073553926 · ZE</div>
+      <a href="downloads/3073553926_ze_defense3002_p.zip">Скачать zip (заглушка)</a>
+    </article>
+    <article class="card">
+      <h2>surf_utopia_njv</h2>
+      <div class="meta">ID 3073875025 · SURF</div>
+      <a href="downloads/3073875025_surf_utopia_njv.zip">Скачать zip (заглушка)</a>
+    </article>
+    <article class="card">
+      <h2>zm_3rooms</h2>
+      <div class="meta">ID 3101494948 · ZM</div>
+      <a href="downloads/3101494948_zm_3rooms.zip">Скачать zip (заглушка)</a>
+    </article>
+    <article class="card">
+      <h2>bhop_boredom</h2>
+      <div class="meta">ID 3622454435 · KZ_BHOP</div>
+      <a href="downloads/3622454435_bhop_boredom.zip">Скачать zip (заглушка)</a>
+    </article>
+    <article class="card">
+      <h2>mg_mario_journey</h2>
+      <div class="meta">ID 3824131816 · MG_COOP</div>
+      <a href="downloads/3824131816_mg_mario_journey.zip">Скачать zip (заглушка)</a>
+    </article>
+  </div>
+</main>
+</body>
+</html>

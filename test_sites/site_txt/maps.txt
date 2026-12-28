@@ -1,0 +1,8 @@
+# NiceSlop test catalog: TXT
+# Five real maps from E:\SteamLibrary\steamapps\workshop\content\730
+# Download links are intentional placeholders and return 404.
+3073553926 http://127.0.0.1:8781/downloads/3073553926_ze_defense3002_p.zip
+3073875025 | http://127.0.0.1:8781/downloads/3073875025_surf_utopia_njv.zip
+3101494948; http://127.0.0.1:8781/downloads/3101494948_zm_3rooms.zip
+http://127.0.0.1:8781/downloads/3622454435_bhop_boredom.zip
+3824131816 http://127.0.0.1:8781/downloads/3824131816_mg_mario_journey.zip

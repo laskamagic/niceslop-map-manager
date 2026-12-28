@@ -1,0 +1,64 @@
+{
+  "maps": [
+    {
+      "id": "3073553926",
+      "url": "http://127.0.0.1:8783/downloads/3073553926_ze_defense3002_p.zip",
+      "size": 169553563,
+      "modified": 1751890419,
+      "title": "ze_defense3002_p",
+      "map_name": "ze_defense3002_p",
+      "author": "76561199520180598",
+      "tags": "test, ze",
+      "mode": "ZE",
+      "preview_url": "https://images.steamusercontent.com/ugc/5974658400612227840/ACBC0C1C5641D2B560A1390D401DC71CC33FF037/"
+    },
+    {
+      "id": "3073875025",
+      "url": "http://127.0.0.1:8783/downloads/3073875025_surf_utopia_njv.zip",
+      "size": 46780000,
+      "modified": 1778753954,
+      "title": "surf_utopia_njv",
+      "map_name": "surf_utopia_njv",
+      "author": "76561198031688338",
+      "tags": "test, surf",
+      "mode": "SURF",
+      "preview_url": "https://images.steamusercontent.com/ugc/12527376807886635292/DD5B5303B5A81AFD0C7BD030B44A2B76F1338065/"
+    },
+    {
+      "id": "3101494948",
+      "url": "http://127.0.0.1:8783/downloads/3101494948_zm_3rooms.zip",
+      "size": 26140611,
+      "modified": 1701859780,
+      "title": "zm_3rooms",
+      "map_name": "zm_3rooms",
+      "author": "76561198106341655",
+      "tags": "test, zm",
+      "mode": "ZM",
+      "preview_url": "https://images.steamusercontent.com/ugc/2313224671849227154/C2634BF8F07DCDE9C34B68EEFACA32810D45C426/"
+    },
+    {
+      "id": "3622454435",
+      "url": "http://127.0.0.1:8783/downloads/3622454435_bhop_boredom.zip",
+      "size": 71191910,
+      "modified": 1766127408,
+      "title": "bhop_boredom",
+      "map_name": "bhop_boredom",
+      "author": "76561199000064712",
+      "tags": "test, bhop",
+      "mode": "KZ_BHOP",
+      "preview_url": "https://images.steamusercontent.com/ugc/18264618953733940263/8EDC04ACB44D4FA4DCF41D68BE9A33DFB782B948/"
+    },
+    {
+      "id": "3824131816",
+      "url": "http://127.0.0.1:8783/downloads/3824131816_mg_mario_journey.zip",
+      "size": 127790904,
+      "modified": 1793021632,
+      "title": "mg_mario_journey",
+      "map_name": "mg_mario_journey",
+      "author": "76561197969701400",
+      "tags": "test, mg, coop",
+      "mode": "MG_COOP",
+      "preview_url": "https://images.steamusercontent.com/ugc/16512308062252491871/D29AF435E3261559FC0780230C511C8F226E212E/"
+    }
+  ]
+}
