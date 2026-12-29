@@ -17,8 +17,6 @@ NiceSlop: map manager - менеджер карт для CS2, CS:GO, Counter-Str
 - `languages\` - встроенные файлы языков, `readme.txt` и шаблон `_template.json`.
 - `tools\` - SteamCMD после первого обращения.
 - `temp_downloads\` - временные загрузки.
-- `readme.md`, `credits.md`, `license` - документы справки. Они обновляются вместе с программой; если ты сам отредактировал эти файлы в папке хранения, программа не затирает пользовательский текст и открывает именно их во встроенной читалке.
-- Старые `niceslop_info.json` и `niceslop_info_<id>` в папках игр и Workshop только читаются для миграции и не изменяются и не удаляются. Игровые каталоги сканер не изменяет; запись в папку игры бывает только при явной установке скачанной карты. Устаревшая папка `icons\` программе больше не нужна: она не создаётся, а пустая старая папка удаляется при запуске.
 
 ## Ограничения
 
@@ -46,12 +44,13 @@ dotnet run --project tests\smoketests\smoketests.csproj
 dotnet publish NiceSlop\niceslop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
 ```
 
-Готовый файл - `dist\NiceSlop.exe`. Установленный .NET для запуска не нужен. В релиз входят `NiceSlop.exe`, `readme.md`, `credits.md`, `license`; в архив исходников - код, ресурсы, документы и тесты. `settings.json`, `config.json`, `cache/`, `temp_downloads/`, `tools/`, `logs/`, `languages/` и временные файлы пользователя в поставку не входят.
+Готовый файл - `dist\NiceSlop.exe`. Установленный .NET для запуска не нужен.
 
-### Лицензия
+## Лицензия
 
 NiceSlop: map manager распространяется по лицензии **MIT**.
 
-Галерея использует библиотеку ValveResourceFormat (Source 2 Viewer) под лицензией MIT. Цветные векторные эмодзи строятся через WPF и Emoji.Wpf (Sam Hocevar, WTFPL) с библиотеками Typography.OpenFont и Typography.GlyphLayout (MIT); цветные флаги заранее отрисованы в компактный встроенный атлас. Уведомления и лицензии сторонних компонентов находятся в [credits.md](credits.md). Автор проекта - laska magic (Discord: laskamagic).
-
-SteamCMD - отдельная программа Valve, загружается с официальных серверов Valve и не покрывается лицензией NiceSlop: map manager. Карты и их превью принадлежат авторам из Steam Workshop.
+Галерея использует библиотеку ValveResourceFormat (Source 2 Viewer) под лицензией MIT.
+Цветные векторные эмодзи строятся через WPF и Emoji.Wpf (Sam Hocevar, WTFPL) с библиотеками Typography.OpenFont и Typography.GlyphLayout (MIT); цветные флаги заранее отрисованы в компактный встроенный атлас. Уведомления и лицензии сторонних компонентов находятся в [credits.md](credits.md).
+SteamCMD - отдельная программа Valve, загружается с официальных серверов Valve и не покрывается лицензией NiceSlop: map manager.
+Карты и их превью принадлежат авторам из Steam Workshop.
