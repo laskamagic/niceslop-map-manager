@@ -48,6 +48,8 @@ dotnet publish NiceSlop\niceslop.csproj -c Release -r win-x64 --self-contained t
 NiceSlop: map manager распространяется по лицензии **MIT**.
 
 Галерея использует библиотеку ValveResourceFormat (Source 2 Viewer) под лицензией MIT.
+
 Цветные векторные эмодзи строятся через WPF и Emoji.Wpf (Sam Hocevar, WTFPL) с библиотеками Typography.OpenFont и Typography.GlyphLayout (MIT); цветные флаги заранее отрисованы в компактный встроенный атлас. Уведомления и лицензии сторонних компонентов находятся в [credits.md](credits.md).
+
 SteamCMD - отдельная программа Valve, загружается с официальных серверов Valve и не покрывается лицензией NiceSlop: map manager.
 Карты и их превью принадлежат авторам из Steam Workshop.
