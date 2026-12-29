@@ -1654,11 +1654,12 @@ public sealed partial class MainForm
     private List<MediaFrame> MediaFrames(string pid)
     {
         var frames = new List<MediaFrame>();
-        if (Storage.ExistingImagePath(_paths, pid) is not null)
+        var media = GetEmbeddedMedia(pid);
+        bool hasIcon = media is not null && media.Icons.Count > 0;
+        if (Storage.ExistingImagePath(_paths, pid) is not null || hasIcon)
         {
             frames.Add(new MediaFrame(0, 0));
         }
-        var media = GetEmbeddedMedia(pid);
         if (media is not null)
         {
             for (int index = 0; index < media.Screenshots.Count; index++)
@@ -1698,13 +1699,12 @@ public sealed partial class MainForm
 
     private async Task LoadEmbeddedMediaAsync(string pid, string source, string preferred)
     {
+        string basePak = Cs2BasePakPath();
         await _mediaGate.WaitAsync().ConfigureAwait(false);
         try
         {
             var loaded = await Task.Run(() =>
-                File.Exists(source) && Path.GetExtension(source).Equals(".vpk", StringComparison.OrdinalIgnoreCase)
-                    ? LocalMapMedia.LoadFile(source, preferred)
-                    : LocalMapMedia.Load(source, preferred)).ConfigureAwait(false);
+                LocalMapMedia.LoadForMapSource(source, preferred, basePak)).ConfigureAwait(false);
             PostToUi(() =>
             {
                 _mediaLoading.Remove(pid);
@@ -1713,6 +1713,10 @@ public sealed partial class MainForm
                     return;
                 }
                 _embeddedMedia[pid] = loaded;
+                if (loaded.Icons.Count > 0)
+                {
+                    InvalidateCoverCaches(pid);
+                }
                 if (loaded.HadErrors)
                 {
                     LogWarn(Tr("log_local_media_error", ("pid", pid)));
@@ -1744,12 +1748,53 @@ public sealed partial class MainForm
         // Эпоха делает недействительными уже запущенные фоновые отрисовки старых кадров.
         _mediaEpoch++;
         _embeddedMedia.Remove(pid);
+        _mapIconCache.Remove(pid);
+        ClearThumbnailCache(pid);
         foreach (var key in _mediaRenderCache.Keys.Where(item => item.StartsWith(pid + "|", StringComparison.Ordinal)).ToList())
         {
             _mediaRenderCache.Remove(key);
             if (_mediaRenderCost.Remove(key, out long cost))
             {
                 _mediaRenderBytes = Math.Max(0, _mediaRenderBytes - cost);
+            }
+        }
+    }
+
+    internal string Cs2BasePakPath()
+    {
+        var cs2 = _gameFolders.FirstOrDefault(folder => folder.Game == MapGames.Cs2);
+        if (cs2 is null)
+        {
+            return "";
+        }
+        var pak = Path.Combine(cs2.GameDir, "game", "csgo", "pak01_dir.vpk");
+        return File.Exists(pak) ? pak : "";
+    }
+
+    // Иконка карты пришла из VPK позже обложки: убираем готовые обложки этой карты,
+    // чтобы они перерисовались с наложенной иконкой.
+    private void InvalidateCoverCaches(string pid)
+    {
+        _mediaEpoch++;
+        _mapIconCache.Remove(pid);
+        ClearThumbnailCache(pid);
+        foreach (var key in _mediaRenderCache.Keys.Where(item => item.StartsWith(pid + "|", StringComparison.Ordinal)).ToList())
+        {
+            if (_mediaRenderCache.Remove(key, out var bitmap))
+            {
+                _mediaRenderBytes = Math.Max(0, _mediaRenderBytes - (long)bitmap.Width * bitmap.Height * 4);
+            }
+            _mediaRenderCost.Remove(key);
+        }
+    }
+
+    private void ClearThumbnailCache(string pid)
+    {
+        foreach (var key in _thumbCache.Keys.Where(item => item.StartsWith(pid + "|", StringComparison.Ordinal)).ToList())
+        {
+            if (_thumbCache.TryGetValue(key, out var entry) && _thumbCache.Remove(key))
+            {
+                _thumbCacheBytes = Math.Max(0, _thumbCacheBytes - (long)entry.Image.Width * entry.Image.Height * 4);
             }
         }
     }
@@ -1847,10 +1892,12 @@ public sealed partial class MainForm
         }
         string? coverPath = null;
         LocalMapImage? data = null;
+        Image? icon = null;
         if (frame.Kind == 0)
         {
             coverPath = Storage.ExistingImagePath(_paths, pid);
-            if (coverPath is null)
+            icon = GetMapIconImage(pid);
+            if (coverPath is null && icon is null)
             {
                 return fallback;
             }
@@ -1870,9 +1917,30 @@ public sealed partial class MainForm
         string prepKey = $"{epoch}|{key}";
         if (_mediaPreparing.Add(prepKey))
         {
-            ScheduleMediaRender(prepKey, frame, coverPath, data, width, height, key, epoch);
+            ScheduleMediaRender(prepKey, frame, coverPath, data, icon, width, height, key, epoch);
         }
         return fallback;
+    }
+
+    // Иконка карты готовится один раз в фиксированном размере и затем
+    // масштабируется при отрисовке обложки.
+    private Image? GetMapIconImage(string pid)
+    {
+        if (_mapIconCache.TryGetValue(pid, out var cached))
+        {
+            return cached;
+        }
+        var media = GetEmbeddedMedia(pid);
+        if (media is null || media.Icons.Count == 0)
+        {
+            return null;
+        }
+        var icon = MapIconRenderer.Decode(media.Icons[0], 128);
+        if (icon is not null)
+        {
+            _mapIconCache[pid] = icon;
+        }
+        return icon;
     }
 
     // Любой готовый растер той же карты и размера - временная замена до прихода нового.
@@ -1907,7 +1975,7 @@ public sealed partial class MainForm
 
     /// <summary>Ставит отрисовку одного кадра в ограниченную очередь фоновых задач.</summary>
     private void ScheduleMediaRender(string prepKey, MediaFrame frame, string? coverPath, LocalMapImage? data,
-        int width, int height, string key, int epoch)
+        Image? icon, int width, int height, string key, int epoch)
     {
         _ = Task.Run(async () =>
         {
@@ -1920,7 +1988,7 @@ public sealed partial class MainForm
                     if (epoch == Volatile.Read(ref _mediaEpoch))
                     {
                         bitmap = frame.Kind == 0
-                            ? (coverPath is null ? null : RenderCoverBitmap(coverPath, width, height))
+                            ? RenderCoverBitmap(coverPath, icon, width, height)
                             : RenderEmbeddedBitmap(data!, width, height);
                     }
                 }
@@ -2000,26 +2068,42 @@ public sealed partial class MainForm
         }
     }
 
-    // Читает обложку из кэша профиля и заполняет ею канонический прямоугольник.
-    private static Bitmap RenderCoverBitmap(string path, int width, int height)
+    // Рисует обложку из кэша профиля или иконку карты, а поверх непустой обложки -
+    // маленькую иконку карты в левом верхнем углу.
+    private static Bitmap RenderCoverBitmap(string? path, Image? icon, int width, int height)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete);
-        using var source = Image.FromStream(stream);
         var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
         try
         {
             using var graphics = Graphics.FromImage(bitmap);
+            graphics.Clear(Theme.Field);
             graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
             graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
             graphics.CompositingQuality = CompositingQuality.HighQuality;
-            float scale = Math.Max(width / (float)source.Width, height / (float)source.Height);
-            float sourceW = width / scale;
-            float sourceH = height / scale;
-            float sourceX = (source.Width - sourceW) / 2f;
-            float sourceY = (source.Height - sourceH) / 2f;
-            graphics.DrawImage(source, new Rectangle(0, 0, width, height),
-                new RectangleF(sourceX, sourceY, sourceW, sourceH), GraphicsUnit.Pixel);
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                using var source = Image.FromStream(stream);
+                float scale = Math.Max(width / (float)source.Width, height / (float)source.Height);
+                float sourceW = width / scale;
+                float sourceH = height / scale;
+                float sourceX = (source.Width - sourceW) / 2f;
+                float sourceY = (source.Height - sourceH) / 2f;
+                graphics.DrawImage(source, new Rectangle(0, 0, width, height),
+                    new RectangleF(sourceX, sourceY, sourceW, sourceH), GraphicsUnit.Pixel);
+            }
+            if (icon is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(path))
+                {
+                    MapIconRenderer.DrawOverlay(graphics, icon, width, height);
+                }
+                else
+                {
+                    MapIconRenderer.DrawCentered(graphics, icon, width, height);
+                }
+            }
             return bitmap;
         }
         catch (Exception)
@@ -2040,45 +2124,31 @@ public sealed partial class MainForm
         width = canonical.Width;
         height = canonical.Height;
         string? path = Storage.ExistingImagePath(_paths, pid);
-        if (path is null)
+        var icon = GetMapIconImage(pid);
+        if (path is null && icon is null)
         {
             return null;
         }
-        long mtime;
-        try
+        long mtime = 0;
+        if (path is not null)
         {
-            mtime = File.GetLastWriteTimeUtc(path).Ticks;
+            try
+            {
+                mtime = File.GetLastWriteTimeUtc(path).Ticks;
+            }
+            catch
+            {
+                return null;
+            }
         }
-        catch
-        {
-            return null;
-        }
-        string key = $"{pid}|{width}x{height}";
+        string key = $"{pid}|{width}x{height}|{(icon is null ? 0 : 1)}";
         if (_thumbCache.TryGetValue(key, out var cached) && cached.Mtime == mtime && cached.Image is not null)
         {
             return cached.Image;
         }
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete);
-            using var source = Image.FromStream(stream);
-            var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
-            using (var graphics = Graphics.FromImage(bitmap))
-            {
-                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                graphics.CompositingQuality = CompositingQuality.HighQuality;
-                // Масштабируем с заполнением: меньшая сторона покрывает кадр,
-                // а лишнее по центру обрезается, как в прежней версии.
-                float scale = Math.Max(width / (float)source.Width, height / (float)source.Height);
-                float sourceW = width / scale;
-                float sourceH = height / scale;
-                float sourceX = (source.Width - sourceW) / 2f;
-                float sourceY = (source.Height - sourceH) / 2f;
-                graphics.DrawImage(source, new Rectangle(0, 0, width, height),
-                    new RectangleF(sourceX, sourceY, sourceW, sourceH), GraphicsUnit.Pixel);
-            }
+            var bitmap = RenderCoverBitmap(path, icon, width, height);
             long cost = (long)width * height * 4;
             if (_thumbCache.Count > 320 || _thumbCacheBytes + cost > ThumbCacheBudgetBytes)
             {

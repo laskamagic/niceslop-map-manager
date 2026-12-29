@@ -128,6 +128,7 @@ public sealed class DarkListBox : Control
 
     public IReadOnlyList<string> Items => _items;
     public int SelectedIndex => _selectedIndex;
+    public int ScrollOffset => _scrollRow;
     public string SelectedItem => _selectedIndex >= 0 && _selectedIndex < _items.Count ? _items[_selectedIndex] : "";
 
     public DarkListBox()
@@ -145,11 +146,12 @@ public sealed class DarkListBox : Control
         _bar.ScrollRequested += value =>
         {
             _scrollRow = value;
+            UpdateBar();
             Invalidate();
         };
         Controls.Add(_bar);
-        _bar.MouseWheel += (_, e) => ScrollBy(-Math.Sign(e.Delta));
-        MouseWheel += (_, e) => ScrollBy(-Math.Sign(e.Delta));
+        _bar.MouseWheel += (_, e) => ScrollByWheel(e.Delta);
+        MouseWheel += (_, e) => ScrollByWheel(e.Delta);
     }
 
     private int VisibleRows => Math.Max(1, ClientSize.Height / RowHeight);
@@ -210,6 +212,17 @@ public sealed class DarkListBox : Control
         _scrollRow = next;
         UpdateBar();
         Invalidate();
+    }
+
+    /// <summary>Прокручивает список колесом мыши на нужное число строк.</summary>
+    public void ScrollByWheel(int delta)
+    {
+        if (delta == 0)
+        {
+            return;
+        }
+        int rows = Math.Max(1, Math.Abs(delta) / 120);
+        ScrollBy(-Math.Sign(delta) * rows);
     }
 
     protected override void OnResize(EventArgs e)

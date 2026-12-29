@@ -895,8 +895,18 @@ public sealed class DarkScrollPanel : Panel
         {
             handled.Handled = true;
         }
+        ScrollByWheel(e.Delta);
+    }
+
+    /// <summary>Прокручивает содержимое колесом мыши на один шаг.</summary>
+    public void ScrollByWheel(int delta)
+    {
+        if (delta == 0)
+        {
+            return;
+        }
         int step = Math.Max(60, ViewportHeight / 4);
-        int next = Math.Clamp(_scroll - Math.Sign(e.Delta) * step, 0, MaxScroll);
+        int next = Math.Clamp(_scroll - Math.Sign(delta) * step, 0, MaxScroll);
         if (next == _scroll)
         {
             return;

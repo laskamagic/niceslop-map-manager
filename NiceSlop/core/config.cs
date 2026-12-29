@@ -43,6 +43,9 @@ public sealed class AppConfig
     // Код языка интерфейса: ru, en или код внешнего языка из папки languages.
     public string Language { get; set; } = "ru";
 
+    // Оформление: dark, light или newyear.
+    public string Theme { get; set; } = "dark";
+
     // Фильтр режима при запуске: ALL, ZE, ZM, MG_COOP, SURF, KZ_BHOP, OTHER.
     public string ModeFilter { get; set; } = "ALL";
 
@@ -96,6 +99,7 @@ public sealed class AppConfig
             SourceMode = SourceMode,
             WebCatalogUrl = WebCatalogUrl,
             Language = Language,
+            Theme = Theme,
             ModeFilter = ModeFilter,
             ViewMode = ViewMode,
             AllowSteamApi = AllowSteamApi,
@@ -153,7 +157,7 @@ public static class ConfigDocument
     // Порядок и состав секций сохранённого документа (он же порядок в settings.json).
     private static readonly (string Section, string[] Fields)[] Sections =
     {
-        ("general", new[] { "language", "view_mode", "mode_filter" }),
+        ("general", new[] { "language", "theme", "view_mode", "mode_filter" }),
         ("paths", new[] { "workshop_path", "custom_map_folder", "search_paths", "excluded_search_paths" }),
         ("sources", new[] { "source_mode", "yandex_url", "web_catalog_url", "collection_url" }),
         ("steam", new[]
@@ -170,7 +174,7 @@ public static class ConfigDocument
     private static readonly string[] Fields =
     {
         "workshop_path", "custom_map_folder", "search_paths", "excluded_search_paths", "yandex_url", "collection_url", "source_mode", "web_catalog_url",
-        "language", "mode_filter", "view_mode", "allow_steam_api", "fetch_authors_from_pages",
+        "language", "theme", "mode_filter", "view_mode", "allow_steam_api", "fetch_authors_from_pages",
         "steam_page_gap_seconds", "steam_api_gap_seconds", "preview_gap_seconds",
         "size_match_percent", "size_match_min_bytes", "custom_groups", "window_positions",
     };
@@ -196,6 +200,7 @@ public static class ConfigDocument
         ["mode_filter"] = Core.Modes,
         ["source_mode"] = new[] { "yandex", "web", "collection" },
         ["view_mode"] = new[] { "list", "grid" },
+        ["theme"] = new[] { "dark", "light", "newyear" },
     };
 
     // Допустимый код языка: 2-3 латинские буквы и необязательный суффикс вида -br / _cn.
@@ -251,6 +256,7 @@ public static class ConfigDocument
             ["source_mode"] = "Выбранный способ скачивания: yandex, web или collection.",
             ["web_catalog_url"] = "Ссылка на веб-каталог: JSON/TXT со списком карт или HTML-страница с zip-ссылками. Вход в Steam не нужен.",
             ["language"] = "Язык интерфейса: ru, en или код языка из папки languages (например, de или pt-br).",
+            ["theme"] = "Тема оформления: dark, light или newyear. В теме newyear включается падающий снег в главном окне.",
             ["mode_filter"] = "Фильтр режима при запуске: ALL, ZE, ZM, MG_COOP, SURF, KZ_BHOP, OTHER.",
             ["view_mode"] = "Вид списка при запуске: list (список) или grid (карточки).",
             ["allow_steam_api"] = "true - обновлять названия, превью и размеры из Steam; false - только локальный кэш.",
@@ -274,6 +280,7 @@ public static class ConfigDocument
             ["source_mode"] = "Selected download method: yandex, web or collection.",
             ["web_catalog_url"] = "Web catalog link: JSON/TXT map list or an HTML page with zip links. No Steam login.",
             ["language"] = "Interface language: ru, en or a code from the languages folder (for example de or pt-br).",
+            ["theme"] = "Theme: dark, light or newyear. The newyear theme adds falling snow to the main window.",
             ["mode_filter"] = "Mode filter at startup: ALL, ZE, ZM, MG_COOP, SURF, KZ_BHOP, OTHER.",
             ["view_mode"] = "Startup list view: list or grid (cards).",
             ["allow_steam_api"] = "true - refresh titles/previews/sizes from Steam; false - local cache only.",
@@ -552,6 +559,7 @@ public static class ConfigDocument
             }
             case "source_mode":
             case "view_mode":
+            case "theme":
             {
                 // Перечислимые поля: только точное совпадение со списком, иначе дефолт.
                 var text = AsString(node);
@@ -617,6 +625,7 @@ public static class ConfigDocument
             "mode_filter" => defaults.ModeFilter,
             "view_mode" => defaults.ViewMode,
             "language" => defaults.Language,
+            "theme" => defaults.Theme,
             "allow_steam_api" => defaults.AllowSteamApi,
             "fetch_authors_from_pages" => defaults.FetchAuthorsFromPages,
             "size_match_min_bytes" => defaults.SizeMatchMinBytes,
@@ -709,6 +718,7 @@ public static class ConfigDocument
                 case "source_mode": result.SourceMode = coerced!.GetValue<string>(); break;
                 case "web_catalog_url": result.WebCatalogUrl = coerced!.GetValue<string>(); break;
                 case "language": result.Language = coerced!.GetValue<string>(); break;
+                case "theme": result.Theme = coerced!.GetValue<string>(); break;
                 case "mode_filter": result.ModeFilter = coerced!.GetValue<string>(); break;
                 case "view_mode": result.ViewMode = coerced!.GetValue<string>(); break;
                 case "allow_steam_api": result.AllowSteamApi = coerced!.GetValue<bool>(); break;
@@ -770,6 +780,7 @@ public static class ConfigDocument
             ["source_mode"] = config.SourceMode,
             ["web_catalog_url"] = config.WebCatalogUrl,
             ["language"] = config.Language,
+            ["theme"] = config.Theme,
             ["mode_filter"] = config.ModeFilter,
             ["view_mode"] = config.ViewMode,
             ["allow_steam_api"] = config.AllowSteamApi,
@@ -860,6 +871,7 @@ public static class ConfigDocument
             "source_mode" => JsonValue.Create(cfg.SourceMode),
             "web_catalog_url" => JsonValue.Create(cfg.WebCatalogUrl),
             "language" => JsonValue.Create(cfg.Language),
+            "theme" => JsonValue.Create(cfg.Theme),
             "mode_filter" => JsonValue.Create(cfg.ModeFilter),
             "view_mode" => JsonValue.Create(cfg.ViewMode),
             "allow_steam_api" => JsonValue.Create(cfg.AllowSteamApi),

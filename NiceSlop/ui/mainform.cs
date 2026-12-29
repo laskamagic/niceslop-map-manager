@@ -32,6 +32,7 @@ public sealed partial class MainForm : Form
     private readonly Dictionary<string, string> _imgInflight = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (Image Image, long Mtime)> _thumbCache = new();
     private long _thumbCacheBytes;
+    private readonly Dictionary<string, Image> _mapIconCache = new(StringComparer.Ordinal);
     // Медиа для всех представлений: обложка, встроенные кадры и радар в фоне читаются один раз.
     private readonly Dictionary<string, LocalMapMedia> _embeddedMedia = new(StringComparer.Ordinal);
     private readonly HashSet<string> _mediaLoading = new(StringComparer.Ordinal);
@@ -54,6 +55,7 @@ public sealed partial class MainForm : Form
     private int _mediaTick;
     private readonly SemaphoreSlim _saveGate = new(1, 1);
     private readonly Dictionary<string, MapDetailsForm> _detailWindows = new(StringComparer.Ordinal);
+    private SnowOverlayForm? _snowOverlay;
 
     private Dictionary<string, LanguageInfo> _languages = new();
     private List<string> _languageMessages = new();
@@ -189,6 +191,7 @@ public sealed partial class MainForm : Form
         // и истории журнала идёт в фоне; интерфейс строится после него.
         _http = Networking.CreateHttpClient();
         _state = new AppState { Config = Storage.LoadConfigOnly(_paths) };
+        Theme.Apply(_state.Config.Theme);
         _appIcon = LoadIconResource();
         Text = _appTitle;
         BackColor = Theme.Bg;
@@ -198,7 +201,7 @@ public sealed partial class MainForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         // Минимальная ширина рассчитана так, чтобы все элементы шапки
         // помещались целиком и не перекрывались даже без паузы Steam.
-        MinimumSize = new Size(1100, 680);
+        MinimumSize = new Size(1200, 680);
         Icon = _appIcon;
         KeyPreview = true;
 
@@ -262,6 +265,9 @@ public sealed partial class MainForm : Form
         // Загрузка стартует до показа окна и не занимает UI-поток.
         _bootstrapTask = Task.Run(LoadBootstrapData);
         Shown += async (_, _) => await InitializeAsync();
+        Move += (_, _) => PositionSnowOverlay();
+        Resize += (_, _) => PositionSnowOverlay();
+        VisibleChanged += (_, _) => PositionSnowOverlay();
         FormClosing += OnFormClosing;
     }
 
@@ -307,6 +313,10 @@ public sealed partial class MainForm : Form
             Languages.SetActiveRegistry(_languages);
             _state = data.State;
             _state.Config = AppConfig.Normalize(_state.Config);
+            Theme.Apply(_state.Config.Theme);
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            Theme.RefreshTitleBar(this);
             _lang = _languages.ContainsKey(_state.Config.Language) ? _state.Config.Language : "ru";
             _state.Config.Language = _lang;
             _modeFilter = CoreLib.Modes.Contains(_state.Config.ModeFilter) ? _state.Config.ModeFilter : "ALL";
@@ -348,6 +358,7 @@ public sealed partial class MainForm : Form
                 ResumeLayout(true);
             }
             _loadingLabel = null;
+            UpdateSnowOverlay();
             _initialized = true;
             _clockTimer.Start();
             _mediaTimer.Start();
@@ -1452,6 +1463,110 @@ public sealed partial class MainForm : Form
         if (settingsWasOpen)
         {
             BeginInvoke(new Action(ShowSettings));
+        }
+    }
+
+    // ============================== смена темы ================================
+
+    internal string ActiveTheme => _state.Config.Theme;
+
+    internal IReadOnlyList<string> ThemeNames() => new[] { Tr("theme_dark"), Tr("theme_light"), Tr("theme_newyear") };
+
+    internal string ThemeName(string code) => Tr(code switch
+    {
+        Theme.ThemeLight => "theme_light",
+        Theme.ThemeNewYear => "theme_newyear",
+        _ => "theme_dark",
+    });
+
+    internal string ThemeCodeForName(string name)
+    {
+        foreach (var code in new[] { Theme.ThemeDark, Theme.ThemeLight, Theme.ThemeNewYear })
+        {
+            if (string.Equals(ThemeName(code), name, StringComparison.Ordinal))
+            {
+                return code;
+            }
+        }
+        return Theme.ThemeDark;
+    }
+
+    /// <summary>
+    /// Переключает тему: применяет палитру, перестраивает главное окно и, если
+    /// настройки были открыты, открывает их заново с новым оформлением.
+    /// </summary>
+    internal void SwitchTheme(string code)
+    {
+        code = code is Theme.ThemeLight or Theme.ThemeNewYear ? code : Theme.ThemeDark;
+        if (string.Equals(code, _state.Config.Theme, StringComparison.Ordinal))
+        {
+            return;
+        }
+        bool settingsWasOpen = _settingsForm is not null && !_settingsForm.IsDisposed;
+        if (settingsWasOpen)
+        {
+            _settingsOpenUrls = (_state.Config.YandexUrl, _state.Config.WebCatalogUrl, _state.Config.CollectionUrl);
+            LogPendingUrlChanges();
+        }
+        CloseChildWindows();
+        _state.Config.Theme = code;
+        Theme.Apply(code);
+        BackColor = Theme.Bg;
+        ForeColor = Theme.Text;
+        MarkConfigDirty();
+        BuildUi();
+        Theme.RefreshTitleBar(this);
+        UpdateSnowOverlay();
+        Log(Tr("log_theme_changed", ("theme", ThemeName(code))));
+        RequestFrame(true);
+        if (settingsWasOpen)
+        {
+            BeginInvoke(new Action(ShowSettings));
+        }
+    }
+
+    private void PositionSnowOverlay()
+    {
+        if (_snowOverlay is null || _snowOverlay.IsDisposed)
+        {
+            return;
+        }
+        _snowOverlay.SyncToOwner();
+    }
+
+    private void UpdateSnowOverlay()
+    {
+        if (!Theme.SnowEnabled || _closing || IsDisposed)
+        {
+            if (_snowOverlay is not null)
+            {
+                try
+                {
+                    _snowOverlay.Close();
+                    _snowOverlay.Dispose();
+                }
+                catch (Exception)
+                {
+                    // Окно снега уже закрыто.
+                }
+                _snowOverlay = null;
+            }
+            return;
+        }
+        if (WindowState == FormWindowState.Minimized || !Visible)
+        {
+            _snowOverlay?.Hide();
+            return;
+        }
+        if (_snowOverlay is null || _snowOverlay.IsDisposed)
+        {
+            _snowOverlay = new SnowOverlayForm(this);
+            _snowOverlay.Show(this);
+            _snowOverlay.SyncToOwner();
+        }
+        else
+        {
+            _snowOverlay.SyncToOwner();
         }
     }
 

@@ -11,33 +11,140 @@ public static class Theme
 {
     // Основная палитра перенесена из прежнего оформления: тёмно-синий фон,
     // панели-заголовки, карточки и акцентный голубой цвет.
-    public static readonly Color Bg = Hex("#142230");
-    public static readonly Color Head = Hex("#171a21");
-    public static readonly Color Panel = Hex("#2a475e");
-    public static readonly Color Card = Hex("#20364b");
-    public static readonly Color CardHi = Hex("#294760");
-    public static readonly Color Line = Hex("#355771");
-    public static readonly Color Field = Hex("#142535");
-    public static readonly Color Btn = Hex("#355e7c");
-    public static readonly Color BtnHi = Hex("#4d83a6");
-    public static readonly Color Accent = Hex("#66c0f4");
-    public static readonly Color AccentHi = Hex("#8fd3ff");
-    public static readonly Color Text = Hex("#d3e0ea");
-    public static readonly Color Sub = Hex("#93a4b2");
-    public static readonly Color Ok = Hex("#a4d007");
-    public static readonly Color Upd = Hex("#e9a63a");
-    public static readonly Color Miss = Hex("#738393");
-    public static readonly Color Danger = Hex("#c0392b");
-    public static readonly Color DangerHi = Hex("#df5b4f");
-    public static readonly Color Ink = Hex("#0b1622");
-    public static readonly Color Off = Hex("#243447");
-    public static readonly Color Zm = Hex("#e0574a");
-    public static readonly Color Orange = Hex("#f08a32");
-    public static readonly Color GameCs2 = Hex("#66c0f4");
-    public static readonly Color GameCsgo = Hex("#f2c94c");
-    public static readonly Color GameCss = Hex("#7bd88f");
-    public static readonly Color Sel = Hex("#1d3e55");
-    public static readonly Color Shadow = Hex("#0f1b27");
+    public const string ThemeDark = "dark";
+    public const string ThemeLight = "light";
+    public const string ThemeNewYear = "newyear";
+
+    public static string Current { get; private set; } = ThemeDark;
+    public static bool IsLight => Current == ThemeLight;
+    public static bool SnowEnabled => Current == ThemeNewYear;
+
+    public static Color Bg { get; private set; } = Hex("#142230");
+    public static Color Head { get; private set; } = Hex("#171a21");
+    public static Color Panel { get; private set; } = Hex("#2a475e");
+    public static Color Card { get; private set; } = Hex("#20364b");
+    public static Color CardHi { get; private set; } = Hex("#294760");
+    public static Color Line { get; private set; } = Hex("#355771");
+    public static Color Field { get; private set; } = Hex("#142535");
+    public static Color Btn { get; private set; } = Hex("#355e7c");
+    public static Color BtnHi { get; private set; } = Hex("#4d83a6");
+    public static Color Accent { get; private set; } = Hex("#66c0f4");
+    public static Color AccentHi { get; private set; } = Hex("#8fd3ff");
+    public static Color Text { get; private set; } = Hex("#d3e0ea");
+    public static Color Sub { get; private set; } = Hex("#93a4b2");
+    public static Color Ok { get; private set; } = Hex("#a4d007");
+    public static Color Upd { get; private set; } = Hex("#e9a63a");
+    public static Color Miss { get; private set; } = Hex("#738393");
+    public static Color Danger { get; private set; } = Hex("#c0392b");
+    public static Color DangerHi { get; private set; } = Hex("#df5b4f");
+    public static Color Ink { get; private set; } = Hex("#0b1622");
+    public static Color Off { get; private set; } = Hex("#243447");
+    public static Color Zm { get; private set; } = Hex("#e0574a");
+    public static Color Orange { get; private set; } = Hex("#f08a32");
+    public static Color GameCs2 { get; private set; } = Hex("#66c0f4");
+    public static Color GameCsgo { get; private set; } = Hex("#f2c94c");
+    public static Color GameCss { get; private set; } = Hex("#7bd88f");
+    public static Color Sel { get; private set; } = Hex("#1d3e55");
+    public static Color Shadow { get; private set; } = Hex("#0f1b27");
+
+    /// <summary>Применяет палитру: dark, light или newyear. Неизвестное значение сбрасывает на dark.</summary>
+    public static void Apply(string? theme)
+    {
+        var normalized = (theme ?? "").Trim().ToLowerInvariant();
+        if (normalized == ThemeLight)
+        {
+            Current = ThemeLight;
+            Bg = Hex("#f1f5f9");
+            Head = Hex("#e2eaf2");
+            Panel = Hex("#cbd8e5");
+            Card = Hex("#ffffff");
+            CardHi = Hex("#e4edf6");
+            Line = Hex("#b8c9d9");
+            Field = Hex("#ffffff");
+            Btn = Hex("#d6e3ef");
+            BtnHi = Hex("#c1d5e8");
+            Accent = Hex("#1f6fb2");
+            AccentHi = Hex("#155c99");
+            Text = Hex("#1b2a36");
+            Sub = Hex("#566a7b");
+            Ok = Hex("#2e7d32");
+            Upd = Hex("#a85f00");
+            Miss = Hex("#7a8b9b");
+            Danger = Hex("#c0392b");
+            DangerHi = Hex("#a93226");
+            Ink = Hex("#ffffff");
+            Off = Hex("#e6edf4");
+            Zm = Hex("#c62828");
+            Orange = Hex("#c46a00");
+            GameCs2 = Hex("#1f6fb2");
+            GameCsgo = Hex("#9a6a00");
+            GameCss = Hex("#2e7d32");
+            Sel = Hex("#d6e6f5");
+            Shadow = Hex("#cfdae6");
+        }
+        else if (normalized == ThemeNewYear)
+        {
+            Current = ThemeNewYear;
+            Bg = Hex("#0f1d28");
+            Head = Hex("#162a36");
+            Panel = Hex("#244b5a");
+            Card = Hex("#183542");
+            CardHi = Hex("#245464");
+            Line = Hex("#3a6f7f");
+            Field = Hex("#102630");
+            Btn = Hex("#2e6f7f");
+            BtnHi = Hex("#4a94a5");
+            Accent = Hex("#ffd36b");
+            AccentHi = Hex("#ffe6a3");
+            Text = Hex("#eef7f8");
+            Sub = Hex("#a8c5cc");
+            Ok = Hex("#8ee3a1");
+            Upd = Hex("#ffd36b");
+            Miss = Hex("#6c8c95");
+            Danger = Hex("#d9534f");
+            DangerHi = Hex("#ef6b66");
+            Ink = Hex("#12232b");
+            Off = Hex("#1b3a46");
+            Zm = Hex("#ff7b7b");
+            Orange = Hex("#ffad5c");
+            GameCs2 = Hex("#8fd3ff");
+            GameCsgo = Hex("#ffd36b");
+            GameCss = Hex("#8ee3a1");
+            Sel = Hex("#1f4352");
+            Shadow = Hex("#0a151c");
+        }
+        else
+        {
+            Current = ThemeDark;
+            Bg = Hex("#142230");
+            Head = Hex("#171a21");
+            Panel = Hex("#2a475e");
+            Card = Hex("#20364b");
+            CardHi = Hex("#294760");
+            Line = Hex("#355771");
+            Field = Hex("#142535");
+            Btn = Hex("#355e7c");
+            BtnHi = Hex("#4d83a6");
+            Accent = Hex("#66c0f4");
+            AccentHi = Hex("#8fd3ff");
+            Text = Hex("#d3e0ea");
+            Sub = Hex("#93a4b2");
+            Ok = Hex("#a4d007");
+            Upd = Hex("#e9a63a");
+            Miss = Hex("#738393");
+            Danger = Hex("#c0392b");
+            DangerHi = Hex("#df5b4f");
+            Ink = Hex("#0b1622");
+            Off = Hex("#243447");
+            Zm = Hex("#e0574a");
+            Orange = Hex("#f08a32");
+            GameCs2 = Hex("#66c0f4");
+            GameCsgo = Hex("#f2c94c");
+            GameCss = Hex("#7bd88f");
+            Sel = Hex("#1d3e55");
+            Shadow = Hex("#0f1b27");
+        }
+    }
 
     // Шрифты интерфейса: Segoe UI для обычного текста, Consolas для ID и имён карт.
     // Обычный текст - только Normal/400, как в прежнем дизайне: крупнее и жирнее
@@ -187,39 +294,43 @@ public static class Theme
     /// (Windows 11), затем 19 (Windows 10 1809+), а цвета заголовка задаём
     /// атрибутами 35/36 там, где они поддерживаются.
     /// </summary>
+    private static void ApplyTitleBarCore(Form form)
+    {
+        try
+        {
+            var handle = form.IsHandleCreated ? form.Handle : IntPtr.Zero;
+            if (handle == IntPtr.Zero)
+            {
+                return;
+            }
+            int enabled = IsLight ? 0 : 1;
+            if (DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int)) != 0)
+            {
+                DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
+            }
+            int caption = ToColorRef(Head);
+            DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
+            int text = ToColorRef(Text);
+            DwmSetWindowAttribute(handle, 36, ref text, sizeof(int));
+            int border = ToColorRef(Line);
+            DwmSetWindowAttribute(handle, 34, ref border, sizeof(int));
+        }
+        catch
+        {
+            // На системах без DWM или со старым билдом остаётся стандартный заголовок.
+        }
+    }
+
+    /// <summary>Перекрашивает заголовок уже открытого окна после смены темы.</summary>
+    public static void RefreshTitleBar(Form form) => ApplyTitleBarCore(form);
+
     public static void EnableDarkTitleBar(Form form)
     {
-        void Apply()
-        {
-            try
-            {
-                var handle = form.IsHandleCreated ? form.Handle : IntPtr.Zero;
-                if (handle == IntPtr.Zero)
-                {
-                    return;
-                }
-                int enabled = 1;
-                if (DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int)) != 0)
-                {
-                    DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
-                }
-                int caption = ToColorRef(Head);
-                DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
-                int text = ToColorRef(Text);
-                DwmSetWindowAttribute(handle, 36, ref text, sizeof(int));
-                int border = ToColorRef(Line);
-                DwmSetWindowAttribute(handle, 34, ref border, sizeof(int));
-            }
-            catch
-            {
-                // На системах без DWM или со старым билдом остаётся стандартный заголовок.
-            }
-        }
-        form.HandleCreated += (_, _) => Apply();
-        form.Shown += (_, _) => Apply();
+        form.HandleCreated += (_, _) => ApplyTitleBarCore(form);
+        form.Shown += (_, _) => ApplyTitleBarCore(form);
         if (form.IsHandleCreated)
         {
-            Apply();
+            ApplyTitleBarCore(form);
         }
     }
 }

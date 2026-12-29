@@ -13,6 +13,7 @@ public enum LocalMediaKind
 {
     Screenshot,
     Radar,
+    Icon,
 }
 
 /// <summary>
@@ -41,6 +42,7 @@ public sealed class LocalMapMedia
 {
     public List<LocalMapImage> Screenshots { get; } = new();
     public List<LocalMapImage> Radars { get; } = new();
+    public List<LocalMapImage> Icons { get; } = new();
 
     // Имена архивов верхнего уровня, из которых удалось прочитать хотя бы один ресурс.
     public List<string> Archives { get; } = new();
@@ -48,7 +50,7 @@ public sealed class LocalMapMedia
     // true, если хотя бы один архив не открылся или оказался повреждён.
     public bool HadErrors { get; internal set; }
 
-    public int Count => Screenshots.Count + Radars.Count;
+    public int Count => Screenshots.Count + Radars.Count + Icons.Count;
 
     /// <summary>
     /// Читает встроенные кадры и радар из VPK верхнего уровня в папке карты.
@@ -74,8 +76,31 @@ public sealed class LocalMapMedia
         return LoadArchives(new[] { file }, preferredMap, token);
     }
 
+    /// <summary>
+    /// Читает материалы карты из папки Workshop или VPK-файла и при необходимости
+    /// добирает официальные иконку и радар из базового pak01_dir.vpk.
+    /// </summary>
+    public static LocalMapMedia LoadForMapSource(string source, string? preferredMap = null,
+        string? basePak = null, CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            return new LocalMapMedia();
+        }
+        if (Directory.Exists(source))
+        {
+            return LoadArchives(TopLevelArchives(source), preferredMap, token, basePak, preferredMap);
+        }
+        if (File.Exists(source))
+        {
+            return LoadArchives(new[] { source }, preferredMap, token, basePak, preferredMap);
+        }
+        return new LocalMapMedia();
+    }
+
     // Общая загрузка по уже выбранным архивам: папка карты Workshop или один установленный VPK.
-    private static LocalMapMedia LoadArchives(IEnumerable<string> archives, string? preferredMap, CancellationToken token)
+    private static LocalMapMedia LoadArchives(IEnumerable<string> archives, string? preferredMap,
+        CancellationToken token, string? basePak = null, string? mapName = null)
     {
         var result = new LocalMapMedia();
         // Хеши уже добавленных изображений убирают дубли, которые Valve пишет
@@ -126,6 +151,33 @@ public sealed class LocalMapMedia
                     .ThenBy(entry => entry.FileName, StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
+                var iconEntry = ChooseIcon(entries, preferredMap);
+                if (iconEntry is not null)
+                {
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var icon = DecodeIcon(package, iconEntry, token);
+                        if (icon is not null)
+                        {
+                            var iconHash = Convert.ToHexString(SHA256.HashData(icon.Data));
+                            if (seen.Add(iconHash))
+                            {
+                                result.Icons.Add(icon);
+                                used = true;
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        result.HadErrors = true;
+                    }
+                }
+
                 foreach (var (entry, kind, list) in uniqueShots.Select(entry => (entry, LocalMediaKind.Screenshot, result.Screenshots))
                              .Concat(radars.Select(entry => (entry, LocalMediaKind.Radar, result.Radars))))
                 {
@@ -169,7 +221,88 @@ public sealed class LocalMapMedia
                 result.Archives.Add(archiveName);
             }
         }
+        if (!string.IsNullOrWhiteSpace(basePak) && File.Exists(basePak) &&
+            !string.IsNullOrWhiteSpace(mapName))
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                if (LoadBasePakExtras(result, seen, basePak, mapName.Trim(), token))
+                {
+                    result.Archives.Add(Path.GetFileName(basePak));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                result.HadErrors = true;
+            }
+        }
         return result;
+    }
+
+    // Официальные иконки и радар лежат в базовом pak01_dir.vpk, а не в VPK карты.
+    private static bool LoadBasePakExtras(LocalMapMedia result, HashSet<string> seen,
+        string basePak, string mapName, CancellationToken token)
+    {
+        bool used = false;
+        using var package = new Package();
+        package.Read(basePak);
+        var entries = package.Entries?.Values.SelectMany(list => list).ToList() ?? [];
+
+        if (result.Icons.Count == 0)
+        {
+            var iconEntry = entries.FirstOrDefault(entry =>
+                IsMapIcon(entry) &&
+                Path.GetFileNameWithoutExtension(entry.FileName)
+                    .Equals("map_icon_" + mapName, StringComparison.OrdinalIgnoreCase));
+            if (iconEntry is not null)
+            {
+                var icon = DecodeIcon(package, iconEntry, token);
+                if (icon is not null)
+                {
+                    var hash = Convert.ToHexString(SHA256.HashData(icon.Data));
+                    if (seen.Add(hash))
+                    {
+                        result.Icons.Add(icon);
+                        used = true;
+                    }
+                }
+            }
+        }
+
+        var radarEntries = entries
+            .Where(entry => IsRadar(entry) && !IsPlaceholder(entry) && EntryBelongsToMap(entry, mapName))
+            .Where(entry => !IsHashedVariant(entry))
+            .OrderBy(RadarNumber)
+            .ThenBy(entry => entry.FileName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        foreach (var entry in radarEntries)
+        {
+            token.ThrowIfCancellationRequested();
+            var radar = Decode(package, entry, LocalMediaKind.Radar, token);
+            if (radar is null)
+            {
+                continue;
+            }
+            var hash = Convert.ToHexString(SHA256.HashData(radar.Data));
+            if (seen.Add(hash))
+            {
+                result.Radars.Add(radar);
+                used = true;
+            }
+        }
+        return used;
+    }
+
+    private static bool EntryBelongsToMap(PackageEntry entry, string mapName)
+    {
+        var stem = StripHash(entry.FileName);
+        return string.Equals(stem, mapName, StringComparison.OrdinalIgnoreCase) ||
+               stem.StartsWith(mapName + "_", StringComparison.OrdinalIgnoreCase);
     }
 
     // Верхнеуровневые VPK: пропускаем только части _000, у которых есть _dir.vpk.
@@ -225,6 +358,52 @@ public sealed class LocalMapMedia
         var directory = entry.DirectoryName ?? "";
         return directory.Contains("overheadmaps", StringComparison.OrdinalIgnoreCase) ||
                entry.FileName.Contains("radar", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsMapIcon(PackageEntry entry)
+    {
+        if (!IsTexture(entry) && !string.Equals(entry.TypeName, "vsvg_c", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (IsScreenshot(entry) || IsRadar(entry))
+        {
+            return false;
+        }
+        var directory = entry.DirectoryName ?? "";
+        return entry.FileName.StartsWith("map_icon_", StringComparison.OrdinalIgnoreCase) ||
+               directory.Contains("map_icons", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static PackageEntry? ChooseIcon(List<PackageEntry> entries, string? preferredMap)
+    {
+        var icons = entries.Where(IsMapIcon).ToList();
+        if (icons.Count == 0)
+        {
+            return null;
+        }
+        var mapName = (preferredMap ?? "").Trim();
+        return icons
+            .OrderBy(entry => IconScore(entry, mapName))
+            .ThenBy(entry => entry.FileName.Length)
+            .ThenBy(entry => entry.FileName, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault();
+    }
+
+    private static int IconScore(PackageEntry entry, string mapName)
+    {
+        var stem = Path.GetFileNameWithoutExtension(entry.FileName);
+        if (mapName.Length > 0 &&
+            stem.Equals("map_icon_" + mapName, StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+        if (stem.Equals("map_icon_none_png", StringComparison.OrdinalIgnoreCase) ||
+            stem.Equals("map_icon_none", StringComparison.OrdinalIgnoreCase))
+        {
+            return 3;
+        }
+        return stem.StartsWith("map_icon_", StringComparison.OrdinalIgnoreCase) ? 1 : 2;
     }
 
     private static bool IsTexture(PackageEntry entry)
@@ -323,6 +502,45 @@ public sealed class LocalMapMedia
         {
             return null;
         }
+        return DecodeTexture(texture, entry, kind, token);
+    }
+
+    // Иконка карты может быть текстурой (vtex_c) или SVG-ресурсом Panorama (vsvg_c).
+    private static LocalMapImage? DecodeIcon(Package package, PackageEntry entry, CancellationToken token)
+    {
+        package.ReadEntry(entry, out var bytes, false);
+        if (bytes is null || bytes.Length == 0)
+        {
+            return null;
+        }
+        token.ThrowIfCancellationRequested();
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var resource = new ValveResourceFormat.Resource();
+        resource.Read(stream);
+        var path = string.IsNullOrEmpty(entry.DirectoryName)
+            ? entry.FileName
+            : entry.DirectoryName + "/" + entry.FileName;
+        if (resource.DataBlock is ValveResourceFormat.ResourceTypes.Panorama panorama &&
+            panorama.Data is { Length: > 0 } svg)
+        {
+            return new LocalMapImage
+            {
+                Kind = LocalMediaKind.Icon,
+                Data = svg,
+                EntryPath = path,
+                ContentType = "image/svg+xml",
+            };
+        }
+        if (resource.DataBlock is Texture texture)
+        {
+            return DecodeTexture(texture, entry, LocalMediaKind.Icon, token);
+        }
+        return null;
+    }
+
+    private static LocalMapImage? DecodeTexture(Texture texture, PackageEntry entry, LocalMediaKind kind,
+        CancellationToken token)
+    {
         // Ограничиваем размер, чтобы повреждённый заголовок не вызвал гигантский буфер.
         if (texture.Width is <= 0 or > 8192 || texture.Height is <= 0 or > 8192 ||
             (long)texture.Width * texture.Height > 60_000_000)
@@ -338,9 +556,9 @@ public sealed class LocalMapMedia
             return null;
         }
         using var image = SKImage.FromBitmap(bitmap);
-        using var encoded = kind == LocalMediaKind.Radar
-            ? image.Encode(SKEncodedImageFormat.Png, 100)
-            : image.Encode(SKEncodedImageFormat.Jpeg, 92);
+        using var encoded = kind == LocalMediaKind.Screenshot
+            ? image.Encode(SKEncodedImageFormat.Jpeg, 92)
+            : image.Encode(SKEncodedImageFormat.Png, 100);
         if (encoded is null || encoded.Size == 0)
         {
             return null;
@@ -364,7 +582,7 @@ public sealed class LocalMapMedia
             Height = texture.Height,
             Data = data,
             EntryPath = path,
-            ContentType = kind == LocalMediaKind.Radar ? "image/png" : "image/jpeg",
+            ContentType = kind == LocalMediaKind.Screenshot ? "image/jpeg" : "image/png",
             UseLightBackdrop = lightBackdrop,
         };
     }

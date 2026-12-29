@@ -24,6 +24,7 @@ public sealed class SettingsForm : Form
     private readonly FlowLayoutPanel _flow;
     private readonly DarkScrollPanel _host;
     private DarkComboBox _langCombo = null!;
+    private DarkComboBox _themeCombo = null!;
     private DarkListBox _pathsList = null!;
     private FlatButton _removePathButton = null!;
     private FlatButton _openRootButton = null!;
@@ -293,6 +294,30 @@ public sealed class SettingsForm : Form
         openData.Click += (_, _) => _main.OpenDataFolder();
         langPanel.Controls.Add(openData);
         y += langRow + Gap;
+        var themeLabel = Plain(langPanel, _main.Tr("theme_label"), PadX, y + 8);
+        _themeCombo = new DarkComboBox { Width = 220, Height = 30, AccessibleName = _main.Tr("theme_label") };
+        foreach (var name in _main.ThemeNames())
+        {
+            _themeCombo.Items.Add(name);
+        }
+        int themeIndex = _themeCombo.Items.IndexOf(_main.ThemeName(_main.ActiveTheme));
+        _themeCombo.SelectedIndex = themeIndex >= 0 ? themeIndex : 0;
+        _themeCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppress || _themeCombo.SelectedIndex < 0)
+            {
+                return;
+            }
+            string code = _main.ThemeCodeForName(Convert.ToString(_themeCombo.SelectedItem) ?? "");
+            if (!string.Equals(code, _main.ActiveTheme, StringComparison.Ordinal))
+            {
+                _main.SwitchTheme(code);
+            }
+        };
+        int themeRow = RowHeight(_themeCombo);
+        _themeCombo.Location = new Point(themeLabel.Right + 14, y + (themeRow - 30) / 2);
+        langPanel.Controls.Add(_themeCombo);
+        y += themeRow + Gap;
         var storage = Wrapped(langPanel, $"{_main.Tr("storage_path")} {_main.Paths.Base}", PadX, y, contentWidth,
             sub: true, size: 9f);
         langPanel.Height = storage.Bottom + PadBottom;

@@ -15,10 +15,10 @@
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <ApplicationDefaultFont>Segoe UI, 9pt</ApplicationDefaultFont>
-    <Version>1.1.9</Version>
-    <FileVersion>1.1.9.0</FileVersion>
-    <AssemblyVersion>1.1.9.0</AssemblyVersion>
-    <InformationalVersion>1.1.9</InformationalVersion>
+    <Version>1.1.10</Version>
+    <FileVersion>1.1.10.0</FileVersion>
+    <AssemblyVersion>1.1.10.0</AssemblyVersion>
+    <InformationalVersion>1.1.10</InformationalVersion>
     <Product>NiceSlop: map manager</Product>
     <Company>laska magic</Company>
     <Copyright>Copyright (c) 2026 laska magic</Copyright>

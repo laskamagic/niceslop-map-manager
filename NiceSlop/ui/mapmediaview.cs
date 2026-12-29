@@ -8,6 +8,7 @@ public enum MapMediaMode
     Workshop,
     Screenshots,
     Radar,
+    Plan,
 }
 
 /// <summary>
@@ -28,6 +29,13 @@ public sealed class MapMediaView : UserControl
     private readonly FlatButton _steamTab;
     private readonly FlatButton _shotsTab;
     private readonly FlatButton _radarTab;
+    private readonly FlatButton _planTab;
+    private readonly MapPlanView _planView;
+    private readonly FlowLayoutPanel _projectionBar;
+    private readonly Label _projectionCaption;
+    private readonly FlatButton _topProjectionTab;
+    private readonly FlatButton _frontProjectionTab;
+    private readonly FlatButton _sideProjectionTab;
     private readonly Panel _footer;
     private readonly Label _caption;
     private readonly FlatButton _prev;
@@ -37,8 +45,14 @@ public sealed class MapMediaView : UserControl
     private MapMediaMode _mode = MapMediaMode.Workshop;
     private LocalMapMedia? _local;
     private CancellationTokenSource? _loadCts;
+    private CancellationTokenSource? _planCts;
     private Image? _currentImage;
+    private readonly Image?[] _planImages = new Image?[3];
     private bool _currentOwned;
+    private MapSchemeData? _planScheme;
+    private bool _planLoading;
+    private bool _planFailed;
+    private MapSchemeProjection _planProjection = MapSchemeProjection.Top;
 
     private string _pid = "";
     private string _folder = "";
@@ -56,12 +70,15 @@ public sealed class MapMediaView : UserControl
     private bool _hasShots;
     private bool _hasRadar;
     private bool _hasLocal;
+    private bool _hasPlanSource;
 
     /// <summary>Текущий выбранный источник изображения; используется в тестах интерфейса.</summary>
     public MapMediaMode Mode => _mode;
     public int ScreenshotCount => _local?.Screenshots.Count ?? 0;
     public int RadarCount => _local?.Radars.Count ?? 0;
     public bool IsLoadingLocal => _loading;
+    public bool IsLoadingPlan => _planLoading;
+    public MapSchemeProjection Projection => _planProjection;
     /// <summary>Галерея изменила высоту (например, появились вкладки кадров) - окну пора пересчитаться.</summary>
     public event Action? ContentChanged;
 
@@ -90,13 +107,50 @@ public sealed class MapMediaView : UserControl
         // Щелчок по изображению листает кадры: привычное действие для галереи.
         _picture.Click += (_, _) => ShowNext();
         _pictureHost.Controls.Add(_picture);
+        _planView = new MapPlanView { BackColor = Theme.Field, Visible = false };
+        _planView.EmptyText = main.Tr("media_plan_loading");
+        _pictureHost.Controls.Add(_planView);
+        _projectionBar = new FlowLayoutPanel
+        {
+            Location = new Point(0, 0),
+            Size = new Size(ViewWidth, 32),
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Theme.Head,
+            Margin = new Padding(0),
+            Padding = new Padding(6, 1, 0, 0),
+            Visible = false,
+        };
+        _projectionCaption = new Label
+        {
+            AutoSize = true,
+            Text = main.Tr("media_projection"),
+            ForeColor = Theme.Sub,
+            BackColor = Theme.Head,
+            Font = Theme.Small,
+            Margin = new Padding(0, 8, 6, 0),
+            UseMnemonic = false,
+        };
+        _topProjectionTab = MakeProjectionTab("Top (X/Y)");
+        _frontProjectionTab = MakeProjectionTab("Front (Y/Z)");
+        _sideProjectionTab = MakeProjectionTab("Side (X/Z)");
+        _topProjectionTab.Click += (_, _) => SelectProjection(MapSchemeProjection.Top);
+        _frontProjectionTab.Click += (_, _) => SelectProjection(MapSchemeProjection.Front);
+        _sideProjectionTab.Click += (_, _) => SelectProjection(MapSchemeProjection.Side);
+        _projectionBar.Controls.Add(_projectionCaption);
+        _projectionBar.Controls.Add(_topProjectionTab);
+        _projectionBar.Controls.Add(_frontProjectionTab);
+        _projectionBar.Controls.Add(_sideProjectionTab);
+        _pictureHost.Controls.Add(_projectionBar);
 
         _steamTab = MakeTab();
         _shotsTab = MakeTab();
         _radarTab = MakeTab();
+        _planTab = MakeTab();
         _steamTab.Click += (_, _) => SelectMode(MapMediaMode.Workshop);
         _shotsTab.Click += (_, _) => SelectMode(MapMediaMode.Screenshots);
         _radarTab.Click += (_, _) => SelectMode(MapMediaMode.Radar);
+        _planTab.Click += (_, _) => SelectMode(MapMediaMode.Plan);
         _tabs = new FlowLayoutPanel
         {
             Location = new Point(0, 0),
@@ -167,12 +221,23 @@ public sealed class MapMediaView : UserControl
         Controls.Add(_pictureHost);
         Controls.Add(_footer);
         ApplyLayout();
+        UpdateProjectionTabs();
     }
 
     private static FlatButton MakeTab() => new("", FlatButtonKind.Tab)
     {
         AutoSize = true,
         Margin = new Padding(0, 0, 2, 0),
+        TabStop = true,
+    };
+
+    private static FlatButton MakeProjectionTab(string text) => new(text, FlatButtonKind.Tab)
+    {
+        AutoSize = true,
+        Margin = new Padding(0, 0, 2, 0),
+        Padding = new Padding(10, 4, 10, 4),
+        MinimumSize = new Size(0, 27),
+        Font = Theme.Small,
         TabStop = true,
     };
 
@@ -201,6 +266,8 @@ public sealed class MapMediaView : UserControl
         if (changed)
         {
             CancelLoad();
+            CancelPlanLoad();
+            ResetPlan();
             _pid = pid;
             _folder = folder ?? "";
             _sourceKey = key;
@@ -213,6 +280,7 @@ public sealed class MapMediaView : UserControl
             _failed = false;
             _installed = installed;
             _needsLoad = installed && _folder.Length > 0;
+            _hasPlanSource = _needsLoad;
             _generation++;
         }
         _preferredMap = preferredMap ?? "";
@@ -248,10 +316,9 @@ public sealed class MapMediaView : UserControl
     {
         try
         {
-            var loaded = await Task.Run(() => File.Exists(folder) &&
-                                              Path.GetExtension(folder).Equals(".vpk", StringComparison.OrdinalIgnoreCase)
-                ? LocalMapMedia.LoadFile(folder, preferred, token)
-                : LocalMapMedia.Load(folder, preferred, token), token);
+            string basePak = _main.Cs2BasePakPath();
+            var loaded = await Task.Run(() =>
+                LocalMapMedia.LoadForMapSource(folder, preferred, basePak, token), token);
             if (IsDisposed || token.IsCancellationRequested || generation != _generation)
             {
                 return;
@@ -260,17 +327,16 @@ public sealed class MapMediaView : UserControl
             _loading = false;
             _loaded = true;
             _failed = loaded.Count == 0 && loaded.HadErrors;
-            if (loaded.Screenshots.Count > 0)
+            if (_mode == MapMediaMode.Workshop)
             {
-                _mode = MapMediaMode.Screenshots;
-            }
-            else if (loaded.Radars.Count > 0)
-            {
-                _mode = MapMediaMode.Radar;
-            }
-            else
-            {
-                _mode = MapMediaMode.Workshop;
+                if (loaded.Screenshots.Count > 0)
+                {
+                    _mode = MapMediaMode.Screenshots;
+                }
+                else if (loaded.Radars.Count > 0)
+                {
+                    _mode = MapMediaMode.Radar;
+                }
             }
             _main.Log(_main.Tr("log_local_media", ("pid", _pid),
                 ("shots", loaded.Screenshots.Count), ("radars", loaded.Radars.Count)));
@@ -296,7 +362,10 @@ public sealed class MapMediaView : UserControl
             _loading = false;
             _loaded = true;
             _failed = true;
-            _mode = MapMediaMode.Workshop;
+            if (_mode != MapMediaMode.Plan)
+            {
+                _mode = MapMediaMode.Workshop;
+            }
             _main.LogWarn($"{_main.Tr("log_local_media_error", ("pid", _pid))}: {error.Message}");
             UpdateModeButtons();
             UpdateFooter();
@@ -317,13 +386,127 @@ public sealed class MapMediaView : UserControl
         _loading = false;
     }
 
+    private void StartPlanLoad()
+    {
+        if (_planCts is not null || !_hasPlanSource || _planLoading)
+        {
+            return;
+        }
+        var cts = new CancellationTokenSource();
+        _planCts = cts;
+        _planLoading = true;
+        _planFailed = false;
+        int generation = _generation;
+        string folder = _folder;
+        string preferred = _preferredMap;
+        string sourceKey = _sourceKey;
+        UpdateModeButtons();
+        UpdateFooter();
+        RenderPicture();
+        _ = LoadPlanAsync(cts, generation, folder, preferred, sourceKey, cts.Token);
+    }
+
+    private async Task LoadPlanAsync(CancellationTokenSource cts, int generation, string folder,
+        string preferred, string sourceKey, CancellationToken token)
+    {
+        try
+        {
+            var data = await Task.Run(() =>
+                MapSchemeBuilder.Build(folder, preferred, sourceKey, token), token);
+            if (IsDisposed || token.IsCancellationRequested || generation != _generation)
+            {
+                return;
+            }
+            _planScheme = data;
+            _planLoading = false;
+            _planFailed = false;
+            UpdateModeButtons();
+            UpdateFooter();
+            RenderPicture();
+            ContentChanged?.Invoke();
+        }
+        catch (OperationCanceledException)
+        {
+            // Переключение карты или закрытие окна отменяет только загрузку плана.
+        }
+        catch (Exception error)
+        {
+            if (IsDisposed || generation != _generation)
+            {
+                return;
+            }
+            _planScheme = null;
+            _planLoading = false;
+            _planFailed = true;
+            _main.LogWarn($"{_main.Tr("log_map_scheme_error", ("pid", _pid))}: {error.Message}");
+            UpdateModeButtons();
+            UpdateFooter();
+            RenderPicture();
+        }
+        finally
+        {
+            if (ReferenceEquals(_planCts, cts))
+            {
+                _planCts = null;
+                cts.Dispose();
+            }
+        }
+    }
+
+    private void CancelPlanLoad()
+    {
+        _planLoading = false;
+        if (_planCts is not null)
+        {
+            _planCts.Cancel();
+            _planCts.Dispose();
+            _planCts = null;
+        }
+    }
+
+    private void ResetPlan()
+    {
+        _planScheme = null;
+        _planLoading = false;
+        _planFailed = false;
+        _planProjection = MapSchemeProjection.Top;
+        for (var index = 0; index < _planImages.Length; index++)
+        {
+            _planImages[index]?.Dispose();
+            _planImages[index] = null;
+        }
+        UpdateProjectionTabs();
+        _planView.SetData(Array.Empty<MapPlanPoint>(), null, null);
+    }
+
     private void UpdateTexts()
     {
         _steamTab.SetText(_main.Tr("media_tab_steam"));
         _caption.AccessibleName = _main.Tr("media_gallery");
         _prev.AccessibleName = _main.Tr("media_prev");
         _next.AccessibleName = _main.Tr("media_next");
+        _projectionCaption.Text = _main.Tr("media_projection");
         Text = _main.Tr("media_gallery");
+        UpdateProjectionTabs();
+    }
+
+    private void UpdateProjectionTabs()
+    {
+        _topProjectionTab.SetActive(_planProjection == MapSchemeProjection.Top);
+        _frontProjectionTab.SetActive(_planProjection == MapSchemeProjection.Front);
+        _sideProjectionTab.SetActive(_planProjection == MapSchemeProjection.Side);
+    }
+
+    private void SelectProjection(MapSchemeProjection projection)
+    {
+        if (_planProjection == projection)
+        {
+            return;
+        }
+        _planProjection = projection;
+        UpdateProjectionTabs();
+        UpdateFooter();
+        RenderPlan();
     }
 
     private void UpdateModeButtons()
@@ -333,6 +516,7 @@ public sealed class MapMediaView : UserControl
         _hasLocal = _hasShots || _hasRadar;
         _shotsTab.SetText(_main.Tr("media_tab_shots", ("n", _local?.Screenshots.Count ?? 0)));
         _radarTab.SetText(_main.Tr("media_tab_radar", ("n", _local?.Radars.Count ?? 0)));
+        _planTab.SetText(_main.Tr("media_tab_plan"));
 
         _tabs.SuspendLayout();
         _tabs.Controls.Clear();
@@ -348,7 +532,12 @@ public sealed class MapMediaView : UserControl
             _radarTab.SetActive(_mode == MapMediaMode.Radar);
             _tabs.Controls.Add(_radarTab);
         }
-        _showTabs = _hasLocal;
+        if (_hasPlanSource)
+        {
+            _planTab.SetActive(_mode == MapMediaMode.Plan);
+            _tabs.Controls.Add(_planTab);
+        }
+        _showTabs = _hasLocal || _hasPlanSource;
         _tabs.ResumeLayout(true);
         ApplyLayout();
     }
@@ -367,6 +556,11 @@ public sealed class MapMediaView : UserControl
             }
         }
         _pictureHost.Location = new Point(0, y);
+        _projectionBar.Location = new Point(0, 0);
+        _projectionBar.Size = new Size(ViewWidth, 32);
+        _projectionBar.Visible = _mode == MapMediaMode.Plan;
+        _planView.Location = new Point(0, _mode == MapMediaMode.Plan ? 32 : 0);
+        _planView.Size = new Size(ViewWidth, PictureHeight - (_mode == MapMediaMode.Plan ? 32 : 0));
         y += PictureHeight;
         _footer.Location = new Point(0, y);
         y += FooterHeight;
@@ -389,14 +583,29 @@ public sealed class MapMediaView : UserControl
         {
             return;
         }
-        if (_mode == mode)
+        if (mode == MapMediaMode.Plan && !_hasPlanSource)
         {
             return;
         }
+        if (_mode == mode)
+        {
+            if (mode == MapMediaMode.Plan && _planScheme is null && !_planLoading)
+            {
+                StartPlanLoad();
+            }
+            return;
+        }
         _mode = mode;
+        ApplyLayout();
         _steamTab.SetActive(_mode == MapMediaMode.Workshop);
         _shotsTab.SetActive(_mode == MapMediaMode.Screenshots);
         _radarTab.SetActive(_mode == MapMediaMode.Radar);
+        _planTab.SetActive(_mode == MapMediaMode.Plan);
+        if (mode == MapMediaMode.Plan && _planScheme is null && !_planLoading)
+        {
+            StartPlanLoad();
+            return;
+        }
         UpdateFooter();
         RenderPicture();
     }
@@ -427,7 +636,7 @@ public sealed class MapMediaView : UserControl
     private void ShowPrevious()
     {
         int count = CurrentCount;
-        if (!_hasLocal || count <= 1 || _mode == MapMediaMode.Workshop)
+        if (!_hasLocal || count <= 1 || _mode is MapMediaMode.Workshop or MapMediaMode.Plan)
         {
             return;
         }
@@ -439,7 +648,7 @@ public sealed class MapMediaView : UserControl
     private void ShowNext()
     {
         int count = CurrentCount;
-        if (!_hasLocal || count <= 1 || _mode == MapMediaMode.Workshop)
+        if (!_hasLocal || count <= 1 || _mode is MapMediaMode.Workshop or MapMediaMode.Plan)
         {
             return;
         }
@@ -452,7 +661,7 @@ public sealed class MapMediaView : UserControl
     {
         int count = CurrentCount;
         int index = Math.Clamp(CurrentIndex, 0, Math.Max(0, count - 1));
-        bool pages = _hasLocal && _mode != MapMediaMode.Workshop && count > 1;
+        bool pages = _hasLocal && _mode is not (MapMediaMode.Workshop or MapMediaMode.Plan) && count > 1;
         string text;
         if (_mode == MapMediaMode.Workshop)
         {
@@ -485,9 +694,14 @@ public sealed class MapMediaView : UserControl
         {
             text = _main.Tr("media_shot_caption", ("i", index + 1), ("n", count));
         }
-        else
+        else if (_mode == MapMediaMode.Radar)
         {
             text = _main.Tr("media_radar_caption", ("i", index + 1), ("n", count));
+        }
+        else
+        {
+            text = PlanStatusText();
+            _planView.EmptyText = text;
         }
         if (_caption.Text != text)
         {
@@ -516,8 +730,43 @@ public sealed class MapMediaView : UserControl
         }
     }
 
+    private string PlanStatusText()
+    {
+        if (_planLoading || (_planScheme is null && !_planFailed))
+        {
+            return _main.Tr("media_plan_loading");
+        }
+        if (_planFailed)
+        {
+            return _main.Tr("media_plan_failed");
+        }
+        if (_planScheme is null || !_planScheme.HasGeometry)
+        {
+            return _main.Tr("media_plan_empty");
+        }
+        var axes = MapSchemeProjectionInfo.Get(_planProjection);
+        var projection = _planScheme.GetProjection(_planProjection);
+        if (projection is null || !projection.HasGeometry)
+        {
+            return _main.Tr("media_plan_empty_projection", ("projection", axes.Title));
+        }
+        return _main.Tr("media_plan_caption",
+            ("projection", axes.Title), ("axis", axes.DepthAxisName));
+    }
+
     private void RenderPicture()
     {
+        if (_mode == MapMediaMode.Plan)
+        {
+            _projectionBar.Visible = true;
+            _picture.Visible = false;
+            _planView.Visible = true;
+            RenderPlan();
+            return;
+        }
+        _projectionBar.Visible = false;
+        _picture.Visible = true;
+        _planView.Visible = false;
         Image? image = null;
         bool owned = false;
         Color back = Theme.Field;
@@ -556,6 +805,45 @@ public sealed class MapMediaView : UserControl
         }
     }
 
+    private void RenderPlan()
+    {
+        var projection = _planScheme?.GetProjection(_planProjection);
+        if (_planLoading || _planFailed || _planScheme is null || !_planScheme.HasGeometry ||
+            projection is null || !projection.HasGeometry)
+        {
+            _planView.SetData(Array.Empty<MapPlanPoint>(), null, null);
+            return;
+        }
+        var image = _planImages[(int)_planProjection];
+        if (image is null)
+        {
+            image = DecodePng(projection.Png);
+            if (image is null)
+            {
+                _planFailed = true;
+                UpdateFooter();
+                _planView.SetData(Array.Empty<MapPlanPoint>(), null, null);
+                return;
+            }
+            _planImages[(int)_planProjection] = image;
+        }
+        _planView.SetData(Array.Empty<MapPlanPoint>(), image, null);
+    }
+
+    private static Image? DecodePng(byte[] data)
+    {
+        try
+        {
+            using var stream = new MemoryStream(data, writable: false);
+            using var decoded = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: true);
+            return new Bitmap(decoded);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private static Image? DecodeImage(LocalMapImage data)
     {
         try
@@ -575,6 +863,12 @@ public sealed class MapMediaView : UserControl
         if (disposing)
         {
             CancelLoad();
+            CancelPlanLoad();
+            for (var index = 0; index < _planImages.Length; index++)
+            {
+                _planImages[index]?.Dispose();
+                _planImages[index] = null;
+            }
             if (_currentOwned)
             {
                 _picture.Image = null;

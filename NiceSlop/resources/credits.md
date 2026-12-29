@@ -1,6 +1,6 @@
-# NiceSlop: map manager v1.1.9 - автор, кредиты и лицензия
+# NiceSlop: map manager v1.1.10 - автор, кредиты и лицензия
 
-NiceSlop: map manager - бесплатная и свободная программа. Версия v1.1.9.
+NiceSlop: map manager - бесплатная и свободная программа. Версия v1.1.10.
 
 Галерея карты работает на [Source 2 Viewer](https://s2v.app) ([ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat)).
 
