@@ -1,6 +1,6 @@
 # NiceSlop: map manager
 
-NiceSlop: map manager - менеджер карт для CS2, CS:GO, Counter-Strike: Source. Может содержать баги.
+NiceSlop: map manager - менеджер карт для CS2, CS:GO и CS:S. Может содержать баги.
 
 Текущая версия: **v1.1.10**
 
@@ -25,23 +25,6 @@ NiceSlop: map manager - менеджер карт для CS2, CS:GO, Counter-Str
 - Если папка игры защищена правами или файл занят, установка завершается понятной ошибкой и откатом; NiceSlop не повышает права и не завершает игру.
 - Встроенные кадры показываются, если автор упаковал их в VPK карты. Иконка и радар официальных карт CS2 берутся из `pak01_dir.vpk`, материалы Workshop-карт - из их VPK. 2D-схема строится из геометрии worldnodes и моделей карты, а не из entity lump. У BSP-карт CSS/CS:GO 2D-схемы нет.
 - Яндекс.Диск и Steam-коллекции Source 1, префлайт-паспорт VPK и чек-лист материалов не входят в v1.1.10.
-
-## Сборка
-
-Нужны Windows 10/11 x64 и .NET SDK 10.
-
-```powershell
-dotnet build NiceSlop\niceslop.csproj
-dotnet run --project tests\smoketests\smoketests.csproj
-```
-
-Сборка одного exe:
-
-```powershell
-dotnet publish NiceSlop\niceslop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
-```
-
-Готовый файл - `dist\NiceSlop.exe`. Установленный .NET для запуска не нужен.
 
 ## Лицензия
 
